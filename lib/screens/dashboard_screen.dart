@@ -1,12 +1,15 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
-import 'package:qr_flutter/qr_flutter.dart';
+import 'package:intl/intl.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../services/auth_service.dart';
 import '../services/api_service.dart';
+import '../services/locale_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/app_constants.dart';
+import '../widgets/app_bottom_nav.dart';
 import '../widgets/custom_button.dart';
-import 'branches_screen.dart';
+import '../widgets/qr_fab.dart';
 
 class DashboardScreen extends StatefulWidget {
   const DashboardScreen({super.key});
@@ -18,12 +21,19 @@ class DashboardScreen extends StatefulWidget {
 class _DashboardScreenState extends State<DashboardScreen> {
   Map<String, dynamic>? _dashboardData;
   bool _isLoading = true;
-  String? _qrCodeData;
-  bool _isGeneratingQR = false;
+  bool _hasError = false;
   List<Map<String, dynamic>> _purchaseHistory = [];
   bool _isLoadingPurchaseHistory = false;
   List<Map<String, dynamic>> _activeSurveys = [];
   bool _isLoadingSurveys = false;
+  List<Map<String, dynamic>> _topProducts = [];
+  bool _isLoadingTopProducts = false;
+  List<Map<String, dynamic>> _announcements = [];
+  int _announcementIndex = 0;
+  List<Map<String, dynamic>> _allAnnouncements = [];
+  int _unreadAnnouncementCount = 0;
+  List<Map<String, dynamic>> _news = [];
+  bool _isLoadingNews = false;
 
   @override
   void initState() {
@@ -81,6 +91,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
         setState(() {
           _dashboardData = response;
           _isLoading = false;
+          _hasError = response['success'] == false;
         });
 
         // Debug: Log most favorite product data
@@ -96,22 +107,34 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
         // Load purchase history for rating
         _loadPurchaseHistory();
-        
+
         // Load active surveys
         _loadActiveSurveys();
+
+        // Load top selling products
+        _loadTopProducts();
+
+        // Check for admin announcements (popup on home page)
+        _loadAnnouncements();
+
+        // Load "Bizden Haberler" section
+        _loadNews();
       }
     } catch (e) {
       print('Dashboard error: $e');
       if (mounted) {
-        setState(() => _isLoading = false);
-        // Use Future.delayed to avoid context issues
-        Future.delayed(Duration.zero, () {
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(content: Text('Veri yüklenirken hata: $e')),
-            );
-          }
+        setState(() {
+          _isLoading = false;
+          _hasError = _dashboardData == null;
         });
+        if (_dashboardData != null) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(LocaleService.translate(
+                  'Bilgiler güncellenemedi. Bağlantınızı kontrol edip tekrar deneyin.')),
+            ),
+          );
+        }
       }
     }
   }
@@ -154,6 +177,31 @@ class _DashboardScreenState extends State<DashboardScreen> {
     }
   }
 
+  Future<void> _loadTopProducts() async {
+    if (_isLoadingTopProducts) return;
+
+    setState(() => _isLoadingTopProducts = true);
+
+    try {
+      final apiService = Provider.of<ApiService>(context, listen: false);
+      final response = await apiService.getTopProducts();
+
+      if (mounted && response['success'] == true) {
+        setState(() {
+          _topProducts = List<Map<String, dynamic>>.from(
+            response['products'] ?? []
+          );
+        });
+      }
+    } catch (e) {
+      print('Top products error: $e');
+    } finally {
+      if (mounted) {
+        setState(() => _isLoadingTopProducts = false);
+      }
+    }
+  }
+
   Future<void> _loadActiveSurveys() async {
     if (_isLoadingSurveys) return;
     
@@ -185,10 +233,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
         // Token expired, user needs to log in again
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Oturum süresi dolmuş. Lütfen tekrar giriş yapın.'),
+            content: Text(LocaleService.translate(
+                'Oturum süresi dolmuş. Lütfen tekrar giriş yapın.')),
             backgroundColor: Colors.orange,
+            persist: false,
             action: SnackBarAction(
-              label: 'Giriş Yap',
+              label: LocaleService.translate('Giriş Yap'),
               textColor: Colors.white,
               onPressed: () {
                 final authService = Provider.of<AuthService>(context, listen: false);
@@ -206,1457 +256,1221 @@ class _DashboardScreenState extends State<DashboardScreen> {
     }
   }
 
-  Future<void> _generateQRCode() async {
-    setState(() => _isGeneratingQR = true);
-
+  Future<void> _loadAnnouncements({bool showPopup = true}) async {
     try {
       final authService = Provider.of<AuthService>(context, listen: false);
       final apiService = Provider.of<ApiService>(context, listen: false);
 
-      // Check if user is authenticated
-      if (!authService.isAuthenticated || authService.user == null) {
-        throw Exception('Kullanıcı girişi gerekli');
-      }
+      final userId = authService.user?['id'];
+      if (userId == null) return;
 
-      final userId = authService.user!['id'];
-      if (userId == null) {
-        throw Exception('Kullanıcı bilgisi eksik');
-      }
-
-      final response = await apiService.post(
-        AppConstants.generateQrEndpoint,
-        data: {
-          'user_id': userId,
-        },
+      final response = await apiService.getAnnouncements(
+        userId: userId.toString(),
         headers: authService.getAuthHeaders(),
       );
 
-      if (response['success'] == true && mounted) {
-        setState(() {
-          _qrCodeData = response['qr_data'];
-        });
-
-        // Save QR code to customerQR table
-        await _saveQrToDatabase(response['qr_data'], 'dashboard');
-
-        _showQRDialog();
-      } else if (mounted) {
-        // Show error message from API response
-        final errorMessage = response['error'] ?? 'QR kod oluşturulamadı';
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(errorMessage),
-            backgroundColor: Colors.red,
-          ),
+      if (mounted && response['success'] == true) {
+        final list = List<Map<String, dynamic>>.from(
+          response['announcements'] ?? [],
         );
+        setState(() {
+          _allAnnouncements = list;
+          _unreadAnnouncementCount =
+              list.where((a) => a['is_viewed'] != true).length;
+          if (showPopup) {
+            _announcements =
+                list.where((a) => a['is_viewed'] != true).toList();
+            _announcementIndex = 0;
+          }
+        });
+        if (showPopup && _announcements.isNotEmpty) {
+          _showNextAnnouncement();
+        }
       }
     } catch (e) {
-      print('QR Code generation error: $e');
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('QR kod oluşturulurken hata: $e'),
-            backgroundColor: Colors.red,
-          ),
-        );
+      print('Announcements error: $e');
+    }
+  }
+
+  Future<void> _loadNews() async {
+    if (_isLoadingNews) return;
+    setState(() => _isLoadingNews = true);
+    try {
+      final apiService = Provider.of<ApiService>(context, listen: false);
+      final response = await apiService.getNews();
+      if (mounted && response['success'] == true) {
+        setState(() {
+          _news = List<Map<String, dynamic>>.from(response['news'] ?? []);
+        });
       }
+    } catch (e) {
+      print('News error: $e');
     } finally {
       if (mounted) {
-        setState(() => _isGeneratingQR = false);
+        setState(() => _isLoadingNews = false);
       }
     }
   }
 
-  Future<void> _saveQrToDatabase(String qrCode, String qrType,
-      {String? campaignId, String? productId}) async {
+  void _performNewsAction(Map<String, dynamic> news) {
+    final actionType = news['action_type']?.toString() ?? 'none';
+    final actionValue = news['action_value']?.toString() ?? '';
+    if (actionType == 'page' && actionValue.isNotEmpty) {
+      Navigator.of(context).pushNamed(actionValue);
+    } else if (actionType == 'url' && actionValue.isNotEmpty) {
+      final uri = Uri.tryParse(actionValue);
+      if (uri != null) {
+        launchUrl(uri, mode: LaunchMode.externalApplication);
+      }
+    }
+  }
+
+  Widget _buildNewsSection() {
+    if (_isLoadingNews) {
+      return Column(
+        children: [
+          _buildSectionHeader(context.t('Bizden Haberler')),
+          _buildSkeletonBox(height: 180, radius: AppTheme.radiusMd),
+        ],
+      );
+    }
+    if (_news.isEmpty) return const SizedBox.shrink();
+
+    return Column(
+      children: [
+        _buildSectionHeader(context.t('Bizden Haberler')),
+        for (final news in _news) ...[
+          _buildNewsCard(news),
+          const SizedBox(height: 12),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildNewsCard(Map<String, dynamic> news) {
+    final textTheme = Theme.of(context).textTheme;
+    final imageUrls = (news['image_urls'] as List?)
+            ?.map((e) => e.toString())
+            .where((e) => e.isNotEmpty)
+            .toList() ??
+        [];
+    if (imageUrls.isEmpty &&
+        (news['image_url']?.toString() ?? '').isNotEmpty) {
+      imageUrls.add(news['image_url'].toString());
+    }
+    final actionType = news['action_type']?.toString() ?? 'none';
+    final hasAction = actionType == 'page' || actionType == 'url';
+    final title = news['title']?.toString() ?? '';
+
+    return Material(
+      color: AppTheme.cardBg,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+        side: const BorderSide(color: AppTheme.cardBorder),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: hasAction ? () => _performNewsAction(news) : null,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (imageUrls.isNotEmpty)
+              _NewsImageGallery(imageUrls: imageUrls),
+            Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (title.isNotEmpty)
+                    Text(
+                      title,
+                      style: textTheme.titleMedium?.copyWith(fontSize: 15),
+                    ),
+                  if (title.isNotEmpty) const SizedBox(height: 6),
+                  Text(
+                    news['body']?.toString() ?? '',
+                    maxLines: 4,
+                    overflow: TextOverflow.ellipsis,
+                    style: textTheme.bodyMedium?.copyWith(
+                        color: AppTheme.mutedColor, fontSize: 13),
+                  ),
+                  if (hasAction) ...[
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Text(
+                          context.t(actionType == 'url'
+                              ? 'Siteye Git'
+                              : 'İncele'),
+                          style: textTheme.labelLarge?.copyWith(
+                            color: AppTheme.primaryColor,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                        const Icon(Icons.arrow_forward_ios_rounded,
+                            size: 12, color: AppTheme.primaryColor),
+                      ],
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _showNextAnnouncement() {
+    if (!mounted || _announcementIndex >= _announcements.length) return;
+    final ann = _announcements[_announcementIndex];
+
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => _buildAnnouncementDialog(
+        dialogContext,
+        ann,
+        onClose: _closeAnnouncement,
+        onAction: _handleAnnouncementAction,
+      ),
+    );
+  }
+
+  Future<void> _markAnnouncementViewed(Map<String, dynamic> ann) async {
     try {
       final authService = Provider.of<AuthService>(context, listen: false);
       final apiService = Provider.of<ApiService>(context, listen: false);
+      final userId = authService.user?['id'];
+      if (userId == null) return;
 
-      if (!authService.isAuthenticated || authService.user == null) {
-        return;
-      }
-
-      final userId = authService.user!['id'];
-      if (userId == null) {
-        return;
-      }
-
-      await apiService.saveCustomerQr(
+      await apiService.dismissAnnouncement(
+        announcementId: ann['id'] as int,
         userId: userId.toString(),
-        qrCode: qrCode,
-        qrType: qrType,
-        campaignId: campaignId,
-        productId: productId,
         headers: authService.getAuthHeaders(),
       );
-
-      print('QR kod customerQR tablosuna kaydedildi: $qrCode');
     } catch (e) {
-      print('QR kod kaydetme hatası: $e');
-      // Hata durumunda kullanıcıya bilgi vermek istemiyoruz, sadece log'luyoruz
+      print('Announcement dismiss error: $e');
     }
   }
 
-  void _showQRDialog() {
-    showDialog(
-      context: context,
-      builder: (context) => Dialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        child: Container(
-          padding: const EdgeInsets.all(24),
-          decoration: AppTheme.cardDecoration,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                'QR Kodunuz',
-                style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                      color: Colors.black87,
-                      fontWeight: FontWeight.bold,
-                    ),
-              ),
-              const SizedBox(height: 20),
-              if (_qrCodeData != null)
-                Container(
-                  padding: const EdgeInsets.all(16),
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: AppTheme.cardBorder),
+  void _closeAnnouncement(
+      BuildContext dialogContext, Map<String, dynamic> ann) {
+    Navigator.of(dialogContext).pop();
+    _announcementIndex++;
+    _markAnnouncementViewed(ann);
+    _showNextAnnouncement();
+  }
+
+  void _handleAnnouncementAction(
+      BuildContext dialogContext, Map<String, dynamic> ann) {
+    Navigator.of(dialogContext).pop();
+    _announcementIndex++;
+    _markAnnouncementViewed(ann);
+    _showNextAnnouncement();
+    _performAnnouncementAction(ann);
+  }
+
+  Future<void> _performAnnouncementAction(Map<String, dynamic> ann) async {
+    final actionType = ann['action_type']?.toString() ?? 'none';
+    final actionValue = ann['action_value']?.toString() ?? '';
+
+    if (actionType == 'page' && actionValue.isNotEmpty) {
+      Navigator.of(context).pushNamed(actionValue);
+    } else if (actionType == 'url' && actionValue.isNotEmpty) {
+      final uri = Uri.tryParse(actionValue);
+      if (uri != null) {
+        await launchUrl(uri, mode: LaunchMode.externalApplication);
+      }
+    }
+  }
+
+  Widget _buildAnnouncementDialog(
+    BuildContext dialogContext,
+    Map<String, dynamic> ann, {
+    required void Function(BuildContext, Map<String, dynamic>) onClose,
+    required void Function(BuildContext, Map<String, dynamic>) onAction,
+  }) {
+    final textTheme = Theme.of(context).textTheme;
+    final imageUrl = ann['image_url']?.toString() ?? '';
+    final actionType = ann['action_type']?.toString() ?? 'none';
+    final hasAction = actionType == 'page' || actionType == 'url';
+
+    return Dialog(
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      clipBehavior: Clip.antiAlias,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 360),
+        child: Stack(
+          children: [
+            Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (imageUrl.isNotEmpty)
+                  Image.network(
+                    imageUrl,
+                    width: double.infinity,
+                    height: 180,
+                    fit: BoxFit.cover,
+                    errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+                    loadingBuilder: (context, child, progress) {
+                      if (progress == null) return child;
+                      return const SizedBox(
+                        height: 180,
+                        child: Center(child: CircularProgressIndicator()),
+                      );
+                    },
                   ),
-                  child: QrImageView(
-                    data: _qrCodeData!,
-                    version: QrVersions.auto,
-                    size: 200.0,
-                    backgroundColor: Colors.white,
+                Padding(
+                  padding: EdgeInsets.fromLTRB(
+                      20, 16, 20, hasAction ? 8 : 20),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        ann['title']?.toString() ?? '',
+                        style: textTheme.titleLarge,
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        ann['body']?.toString() ?? '',
+                        style: textTheme.bodyMedium
+                            ?.copyWith(color: AppTheme.mutedColor),
+                      ),
+                    ],
                   ),
                 ),
-              const SizedBox(height: 20),
-              Text(
-                'Bu QR kodu şubede okutarak puan kazanabilirsiniz.',
-                textAlign: TextAlign.center,
-                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                      color: Colors.black87,
+                if (hasAction)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+                    child: SizedBox(
+                      width: double.infinity,
+                      child: FilledButton(
+                        onPressed: () => onAction(dialogContext, ann),
+                        child: Text(dialogContext.t(actionType == 'url'
+                            ? 'Siteye Git'
+                            : 'İncele')),
+                      ),
                     ),
+                  ),
+              ],
+            ),
+            Positioned(
+              top: 4,
+              right: 4,
+              child: IconButton(
+                onPressed: () => onClose(dialogContext, ann),
+                icon: const Icon(Icons.close),
+                style: IconButton.styleFrom(
+                  backgroundColor: Colors.black45,
+                  foregroundColor: Colors.white,
+                ),
               ),
-              const SizedBox(height: 20),
-              CustomButton(
-                text: 'Kapat',
-                onPressed: () => Navigator.of(context).pop(),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildNotificationBell() {
+    return Tooltip(
+      message: context.t('Bildirimler'),
+      child: InkWell(
+        customBorder: const CircleBorder(),
+        onTap: _showAnnouncementsSheet,
+        child: SizedBox(
+          width: 44,
+          height: 44,
+          child: Stack(
+            clipBehavior: Clip.none,
+            children: [
+              const Center(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: AppTheme.accentSoft,
+                    shape: BoxShape.circle,
+                  ),
+                  child: SizedBox(
+                    width: 44,
+                    height: 44,
+                    child: Icon(Icons.notifications_outlined,
+                        color: AppTheme.primaryColor, size: 22),
+                  ),
+                ),
               ),
+              if (_unreadAnnouncementCount > 0)
+                Positioned(
+                  top: 0,
+                  right: 0,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 4, vertical: 2),
+                    constraints:
+                        const BoxConstraints(minWidth: 16, minHeight: 16),
+                    decoration: const BoxDecoration(
+                      color: AppTheme.accentColor,
+                      shape: BoxShape.circle,
+                    ),
+                    child: Text(
+                      '$_unreadAnnouncementCount',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 9,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                ),
             ],
           ),
         ),
       ),
     );
+  }
+
+  void _showAnnouncementsSheet() {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (sheetContext) => _buildAnnouncementsSheet(sheetContext),
+    );
+  }
+
+  Widget _buildAnnouncementsSheet(BuildContext sheetContext) {
+    return StatefulBuilder(
+      builder: (context, setSheetState) {
+        return Container(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.of(context).size.height * 0.7,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const SizedBox(height: 8),
+              Container(
+                width: 40,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: AppTheme.cardBorder,
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 12, 8, 8),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        context.t('Bildirimler'),
+                        style: Theme.of(context).textTheme.titleLarge,
+                      ),
+                    ),
+                    IconButton(
+                      onPressed: () => Navigator.of(sheetContext).pop(),
+                      icon: const Icon(Icons.close),
+                    ),
+                  ],
+                ),
+              ),
+              const Divider(height: 1),
+              Flexible(
+                child: _allAnnouncements.isEmpty
+                    ? Padding(
+                        padding: const EdgeInsets.all(40),
+                        child: Center(
+                            child: Text(context.t('Henüz bildirim yok'))),
+                      )
+                    : ListView.separated(
+                        shrinkWrap: true,
+                        itemCount: _allAnnouncements.length,
+                        separatorBuilder: (_, __) =>
+                            const Divider(height: 1),
+                        itemBuilder: (context, index) =>
+                            _buildAnnouncementTile(
+                                _allAnnouncements[index], setSheetState),
+                      ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildAnnouncementTile(
+      Map<String, dynamic> ann, StateSetter setSheetState) {
+    final isViewed = ann['is_viewed'] == true;
+    final createdAt = ann['created_at']?.toString() ?? '';
+    String dateText = '';
+    if (createdAt.isNotEmpty) {
+      try {
+        dateText = DateFormat('dd.MM.yyyy')
+            .format(DateTime.parse(createdAt).toLocal());
+      } catch (_) {}
+    }
+
+    return ListTile(
+      leading: Container(
+        width: 40,
+        height: 40,
+        decoration: BoxDecoration(
+          color: isViewed ? AppTheme.cardBorder : AppTheme.accentSoft,
+          shape: BoxShape.circle,
+        ),
+        child: Icon(
+          Icons.notifications_outlined,
+          size: 20,
+          color: isViewed ? AppTheme.mutedColor : AppTheme.primaryColor,
+        ),
+      ),
+      title: Text(
+        ann['title']?.toString() ?? '',
+        style: TextStyle(
+          fontWeight: isViewed ? FontWeight.w500 : FontWeight.w700,
+        ),
+      ),
+      subtitle: Text(
+        ann['body']?.toString() ?? '',
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+        style: const TextStyle(fontSize: 12),
+      ),
+      trailing: dateText.isNotEmpty
+          ? Text(
+              dateText,
+              style: const TextStyle(
+                  fontSize: 11, color: AppTheme.mutedColor),
+            )
+          : null,
+      onTap: () => _openAnnouncementFromList(ann, setSheetState),
+    );
+  }
+
+  void _openAnnouncementFromList(
+      Map<String, dynamic> ann, StateSetter setSheetState) {
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => _buildAnnouncementDialog(
+        dialogContext,
+        ann,
+        onClose: (ctx, a) {
+          Navigator.of(ctx).pop();
+          _onListAnnouncementViewed(a, setSheetState);
+        },
+        onAction: (ctx, a) {
+          Navigator.of(ctx).pop();
+          _onListAnnouncementViewed(a, setSheetState);
+          _performAnnouncementAction(a);
+        },
+      ),
+    );
+  }
+
+  void _onListAnnouncementViewed(
+      Map<String, dynamic> ann, StateSetter setSheetState) {
+    _markAnnouncementViewed(ann);
+    if (ann['is_viewed'] != true) {
+      ann['is_viewed'] = true;
+      setState(() {
+        if (_unreadAnnouncementCount > 0) _unreadAnnouncementCount--;
+      });
+      setSheetState(() {});
+    }
+  }
+
+  String _formatPoints(dynamic value) {
+    final number = value is num ? value : num.tryParse('$value') ?? 0;
+    return NumberFormat.decimalPattern('tr').format(number);
+  }
+
+  String _initials(String name) {
+    final parts =
+        name.trim().split(RegExp(r'\s+')).where((p) => p.isNotEmpty).toList();
+    if (parts.isEmpty) return '?';
+    final first = parts.first.characters.first;
+    final last = parts.length > 1 ? parts.last.characters.first : '';
+    return (first + last).toUpperCase();
+  }
+
+  void _retry() {
+    setState(() {
+      _isLoading = true;
+      _hasError = false;
+    });
+    _loadDashboardData();
   }
 
   @override
   Widget build(BuildContext context) {
     final authService = Provider.of<AuthService>(context);
+    final name = (_dashboardData?['user']?['name'] ??
+            authService.user?['name'] ??
+            context.t('Kullanıcı'))
+        .toString();
+    final points = _dashboardData?['user']?['points'] ??
+        authService.user?['points'] ??
+        0;
+    final branch = _dashboardData?['most_visited_branch'];
+    final product = _dashboardData?['most_favorite_product'];
 
     return Scaffold(
-      body: Container(
-        decoration: AppTheme.backgroundDecoration,
-        child: SafeArea(
-          child: _isLoading
-              ? const Center(
-                  child: CircularProgressIndicator(color: AppTheme.primaryColor))
-              : RefreshIndicator(
-                  onRefresh: _loadDashboardData,
-                  child: SingleChildScrollView(
-                    physics: const AlwaysScrollableScrollPhysics(),
-                    padding: const EdgeInsets.all(16),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        // Modern Header with Avatar
-                        Container(
-                          padding: const EdgeInsets.all(20),
-                          decoration: BoxDecoration(
-                            color: Colors.white,
-                            borderRadius: BorderRadius.circular(20),
-                            border: Border.all(
-                              color: AppTheme.cardBorder,
-                              width: 1,
-                            ),
-                            boxShadow: [
-                              BoxShadow(
-                                color: Colors.black.withOpacity(0.05),
-                                blurRadius: 12,
-                                offset: const Offset(0, 4),
-                              ),
-                            ],
-                          ),
-                          child: Row(
-                            children: [
-                              // Avatar
-                              Container(
-                                width: 60,
-                                height: 60,
-                                decoration: BoxDecoration(
-                                  gradient: LinearGradient(
-                                    begin: Alignment.topLeft,
-                                    end: Alignment.bottomRight,
-                                    colors: [
-                                      const Color.fromARGB(255, 173, 152, 137),
-                                      const Color.fromARGB(255, 153, 97, 57)
-                                          .withOpacity(0.7),
-                                    ],
-                                  ),
-                                  borderRadius: BorderRadius.circular(30),
-                                  boxShadow: [
-                                    BoxShadow(
-                                      color: const Color.fromARGB(
-                                              255, 163, 142, 128)
-                                          .withOpacity(0.3),
-                                      blurRadius: 10,
-                                      offset: const Offset(0, 5),
-                                    ),
-                                  ],
-                                ),
-                                child: const Icon(
-                                  Icons.person,
-                                  color: Colors.white,
-                                  size: 30,
-                                ),
-                              ),
-                              const SizedBox(width: 16),
-                              // User Info
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      'Hoş Geldiniz',
-                                      style: Theme.of(context)
-                                          .textTheme
-                                          .bodyMedium
-                                          ?.copyWith(
-                                            color: Colors.black54,
-                                            fontWeight: FontWeight.w400,
-                                          ),
-                                    ),
-                                    const SizedBox(height: 4),
-                                    Text(
-                                      _dashboardData?['user']?['name'] ??
-                                          authService.user?['name'] ??
-                                          'Kullanıcı',
-                                      style: Theme.of(context)
-                                          .textTheme
-                                          .titleLarge
-                                          ?.copyWith(
-                                            color: Colors.black87,
-                                            fontWeight: FontWeight.bold,
-                                          ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              // Notification Bell
-                              Container(
-                                width: 45,
-                                height: 45,
-                                decoration: BoxDecoration(
-                                  color: AppTheme.primaryColor.withOpacity(0.1),
-                                  borderRadius: BorderRadius.circular(22.5),
-                                ),
-                                child: IconButton(
-                                  onPressed: () => Navigator.of(context)
-                                      .pushNamed('/profile'),
-                                  icon: const Icon(
-                                    Icons.notifications_outlined,
-                                    color: AppTheme.primaryColor,
-                                    size: 22,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-
-                        const SizedBox(height: 30),
-
-                        // Modern Points Card
-                        Container(
-                          decoration: BoxDecoration(
-                            gradient: LinearGradient(
-                              begin: Alignment.topLeft,
-                              end: Alignment.bottomRight,
-                              colors: [
-                                const Color.fromARGB(255, 173, 216, 176),
-                                const Color.fromARGB(255, 182, 128, 90)
-                                    .withOpacity(0.8),
-                              ],
-                            ),
-                            borderRadius: BorderRadius.circular(20),
-                            boxShadow: [
-                              BoxShadow(
-                                color: AppTheme.primaryColor.withOpacity(0.3),
-                                blurRadius: 15,
-                                offset: const Offset(0, 8),
-                              ),
-                            ],
-                          ),
-                          padding: const EdgeInsets.all(24),
-                          child: Row(
-                            children: [
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      'Toplam Puanınız',
-                                      style: Theme.of(context)
-                                          .textTheme
-                                          .bodyLarge
-                                          ?.copyWith(
-                                            color:
-                                                Colors.white.withOpacity(0.9),
-                                            fontWeight: FontWeight.w500,
-                                          ),
-                                    ),
-                                    const SizedBox(height: 12),
-                                    Row(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.end,
-                                      children: [
-                                        Text(
-                                          '${_dashboardData?['user']?['points'] ?? authService.user?['points'] ?? 0}',
-                                          style: Theme.of(context)
-                                              .textTheme
-                                              .headlineLarge
-                                              ?.copyWith(
-                                                color: Colors.white,
-                                                fontWeight: FontWeight.bold,
-                                                fontSize: 36,
-                                              ),
-                                        ),
-                                        const SizedBox(width: 8),
-                                        Padding(
-                                          padding:
-                                              const EdgeInsets.only(bottom: 8),
-                                          child: Text(
-                                            'PUAN',
-                                            style: Theme.of(context)
-                                                .textTheme
-                                                .bodyMedium
-                                                ?.copyWith(
-                                                  color: Colors.white
-                                                      .withOpacity(0.8),
-                                                  fontWeight: FontWeight.w600,
-                                                  letterSpacing: 1.2,
-                                                ),
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              Container(
-                                width: 70,
-                                height: 70,
-                                decoration: BoxDecoration(
-                                  color: Colors.white.withOpacity(0.2),
-                                  borderRadius: BorderRadius.circular(35),
-                                ),
-                                child: const Icon(
-                                  Icons.stars_rounded,
-                                  color: Colors.white,
-                                  size: 35,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-
-                        const SizedBox(height: 25),
-
-                        // Quick Actions Section
-                        Text(
-                          'Hızlı İşlemler',
-                          style:
-                              Theme.of(context).textTheme.titleLarge?.copyWith(
-                                    color: Colors.black87,
-                                    fontWeight: FontWeight.bold,
-                                  ),
-                        ),
-
-                        const SizedBox(height: 16),
-
-                        // Quick Actions Grid
-                        GridView.count(
-                          shrinkWrap: true,
-                          physics: const NeverScrollableScrollPhysics(),
-                          crossAxisCount: 2,
-                          crossAxisSpacing: 16,
-                          mainAxisSpacing: 16,
-                          childAspectRatio: 1.1, // Oranı biraz düşürdüm
-                          children: [
-                            _buildModernActionCard(
-                              icon: Icons.qr_code_scanner_rounded,
-                              title: 'QR Kod\nOluştur',
-                              subtitle: 'Puan kazan',
-                              colors: [Colors.orange, Colors.deepOrange],
-                              onTap: _isGeneratingQR ? null : _generateQRCode,
-                              isLoading: _isGeneratingQR,
-                            ),
-                            _buildModernActionCard(
-                              icon: Icons.campaign_rounded,
-                              title: 'Kampanyalar',
-                              subtitle: 'Fırsatları gör',
-                              colors: [Colors.purple, Colors.deepPurple],
-                              onTap: () => Navigator.of(context)
-                                  .pushReplacementNamed('/campaigns'),
-                            ),
-                            _buildModernActionCard(
-                              icon: Icons.redeem_rounded,
-                              title: 'Puan Kullan',
-                              subtitle: 'Ödül kazan',
-                              colors: [Colors.green, Colors.teal],
-                              onTap: () => Navigator.of(context)
-                                  .pushReplacementNamed('/redeem'),
-                            ),
-                            _buildModernActionCard(
-                              icon: Icons.store_rounded,
-                              title: 'Şubelerimiz',
-                              subtitle: 'Konumları gör',
-                              colors: [Colors.blue, Colors.indigo],
-                              onTap: () => Navigator.of(context).push(
-                                MaterialPageRoute(
-                                  builder: (context) => const BranchesScreen(),
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-
-                        const SizedBox(height: 30),
-
-                        // Modern Stats Cards
-                        Row(
-                          children: [
-                            Expanded(
-                              child: _buildStatsCard(
-                                'Bu Ay Kazanılan',
-                                '${_dashboardData?['monthly_points'] ?? 0}',
-                                'Puan',
-                                Icons.trending_up_rounded,
-                                [Colors.green.shade400, Colors.green.shade600],
-                              ),
-                            ),
-                            const SizedBox(width: 16),
-                            Expanded(
-                              child: _buildStatsCard(
-                                'Toplam İşlem',
-                                '${_dashboardData?['total_transactions'] ?? 0}',
-                                'Adet',
-                                Icons.receipt_long_rounded,
-                                [Colors.blue.shade400, Colors.blue.shade600],
-                              ),
-                            ),
-                          ],
-                        ),
-
-                        const SizedBox(height: 20),
-
-                        // En Çok Tercih Edilen Şube ve En Sevilen Ürün Kartları (Yan Yana)
+      body: SafeArea(
+        bottom: false,
+        child: _isLoading
+            ? _buildSkeleton()
+            : RefreshIndicator(
+                color: AppTheme.primaryColor,
+                onRefresh: _loadDashboardData,
+                child: ListView(
+                  physics: const AlwaysScrollableScrollPhysics(),
+                  padding: const EdgeInsets.fromLTRB(20, 12, 20, 96),
+                  children: [
+                    _buildHeader(name),
+                    if (_hasError)
+                      _buildErrorState()
+                    else ...[
+                      const SizedBox(height: 24),
+                      _buildPointsHero(points),
+                      _buildTopProductsSection(),
+                      _buildNewsSection(),
+                      if (branch != null || product != null) ...[
+                        _buildSectionHeader(context.t('Senin için')),
                         IntrinsicHeight(
                           child: Row(
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
-                              // En Çok Ziyaret Edilen Şube Kartı
-                              if (_dashboardData?['most_visited_branch'] != null)
-                                Expanded(
-                                  child: _buildCompactMostVisitedBranchCard(
-                                      _dashboardData!['most_visited_branch']),
-                                ),
-
-                              if (_dashboardData?['most_visited_branch'] != null &&
-                                  _dashboardData?['most_favorite_product'] != null)
+                              if (branch != null)
+                                Expanded(child: _buildBranchCard(branch)),
+                              if (branch != null && product != null)
                                 const SizedBox(width: 12),
-
-                              // En Sevilen Ürün Kartı
-                              if (_dashboardData?['most_favorite_product'] != null)
+                              if (product != null)
                                 Expanded(
-                                  child: _buildCompactMostFavoriteProductCard(
-                                      _dashboardData!['most_favorite_product']),
-                                ),
+                                    child: _buildFavoriteProductCard(product)),
                             ],
                           ),
                         ),
-
-                        const SizedBox(height: 30),
-
-                        // Survey and Rate Drinks Cards (Side by Side)
-                        IntrinsicHeight(
-                          child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              Expanded(
-                                child: _buildSurveyCard(),
-                              ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: _buildRateYourDrinksCard(),
-                              ),
-                            ],
-                          ),
-                        ),
-
-                        const SizedBox(height: 30),
                       ],
-                    ),
-                  ),
-                ),
-        ),
-      ),
-      bottomNavigationBar: _buildBottomNavigationBar(),
-    );
-  }
-
-  Widget _buildModernActionCard({
-    required IconData icon,
-    required String title,
-    required String subtitle,
-    required List<Color> colors,
-    VoidCallback? onTap,
-    bool isLoading = false,
-  }) {
-    return GestureDetector(
-      onTap: isLoading ? null : onTap,
-      child: Container(
-        height: 140, // Sabit yükseklik ekledim
-        decoration: BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: colors,
-          ),
-          borderRadius: BorderRadius.circular(16),
-          boxShadow: [
-            BoxShadow(
-              color: colors.first.withOpacity(0.3),
-              blurRadius: 8,
-              offset: const Offset(0, 4),
-            ),
-          ],
-        ),
-        child: Material(
-          color: Colors.transparent,
-          child: InkWell(
-            borderRadius: BorderRadius.circular(16),
-            onTap: isLoading ? null : onTap,
-            child: Container(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  if (isLoading)
-                    const SizedBox(
-                      width: 24,
-                      height: 24,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
+                      _buildSectionHeader(context.t('Anketler')),
+                      _buildSurveyTile(),
+                      _buildSectionHeader(
+                        context.t('İçeceğini puanla'),
+                        trailing: _isLoadingPurchaseHistory
+                            ? const SizedBox(
+                                width: 18,
+                                height: 18,
+                                child:
+                                    CircularProgressIndicator(strokeWidth: 2),
+                              )
+                            : IconButton(
+                                onPressed: _loadPurchaseHistory,
+                                tooltip: context.t('Yenile'),
+                                visualDensity: VisualDensity.compact,
+                                icon: const Icon(Icons.refresh_rounded,
+                                    color: AppTheme.mutedColor, size: 20),
+                              ),
                       ),
-                    )
-                  else
-                    Icon(
-                      icon,
-                      size: 28,
-                      color: Colors.white,
-                    ),
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        title,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                              color: Colors.white,
-                              fontWeight: FontWeight.bold,
-                              fontSize: 15,
-                            ),
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        subtitle,
-                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                              color: Colors.white.withOpacity(0.9),
-                              fontWeight: FontWeight.w500,
-                              fontSize: 12,
-                            ),
-                      ),
+                      _buildRatingSection(),
                     ],
-                  ),
-                ],
+                  ],
+                ),
               ),
-            ),
-          ),
-        ),
       ),
+      floatingActionButton: const QrFab(),
+      bottomNavigationBar: const AppBottomNav(currentIndex: AppBottomNav.home),
     );
   }
 
-  Widget _buildStatsCard(
-    String title,
-    String value,
-    String unit,
-    IconData icon,
-    List<Color> colors,
-  ) {
-    return Container(
-      height: 110, // Sabit yükseklik ekledim
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: colors,
-        ),
-        borderRadius: BorderRadius.circular(16),
-        boxShadow: [
-          BoxShadow(
-            color: colors.first.withOpacity(0.3),
-            blurRadius: 8,
-            offset: const Offset(0, 4),
-          ),
-        ],
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Icon(
-            icon,
-            color: Colors.white,
-            size: 24,
-          ),
-          const SizedBox(height: 12),
-          Text(
-            title,
-            style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  color: Colors.white.withOpacity(0.9),
-                  fontWeight: FontWeight.w500,
-                ),
-          ),
-          const SizedBox(height: 4),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.end,
+  Widget _buildHeader(String name) {
+    final textTheme = Theme.of(context).textTheme;
+    return Row(
+      children: [
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                value,
-                style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                      color: Colors.white,
-                      fontWeight: FontWeight.bold,
-                    ),
+                context.t('Merhaba,'),
+                style:
+                    textTheme.bodyMedium?.copyWith(color: AppTheme.mutedColor),
               ),
-              const SizedBox(width: 4),
-              Padding(
-                padding: const EdgeInsets.only(bottom: 2),
-                child: Text(
-                  unit,
-                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        color: Colors.white.withOpacity(0.8),
-                        fontWeight: FontWeight.w500,
-                      ),
-                ),
+              Text(
+                name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: textTheme.headlineMedium,
               ),
             ],
           ),
-        ],
-      ),
+        ),
+        const SizedBox(width: 12),
+        _buildNotificationBell(),
+        const SizedBox(width: 12),
+        Tooltip(
+          message: context.t('Profil'),
+          child: InkWell(
+            customBorder: const CircleBorder(),
+            onTap: () => Navigator.of(context).pushNamed('/profile'),
+            child: Container(
+              width: 44,
+              height: 44,
+              alignment: Alignment.center,
+              decoration: const BoxDecoration(
+                color: AppTheme.accentSoft,
+                shape: BoxShape.circle,
+              ),
+              child: Text(
+                _initials(name),
+                style: textTheme.labelLarge
+                    ?.copyWith(color: AppTheme.primaryColor),
+              ),
+            ),
+          ),
+        ),
+      ],
     );
   }
 
-  Widget _buildBottomNavigationBar() {
-    return Container(
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: const BorderRadius.only(
-          topLeft: Radius.circular(20),
-          topRight: Radius.circular(20),
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withOpacity(0.1),
-            blurRadius: 10,
-            offset: const Offset(0, -5),
-          ),
-        ],
-      ),
-      child: ClipRRect(
-        borderRadius: const BorderRadius.only(
-          topLeft: Radius.circular(20),
-          topRight: Radius.circular(20),
-        ),
-        child: BottomNavigationBar(
-          type: BottomNavigationBarType.fixed,
-          backgroundColor: Colors.transparent,
-          elevation: 0,
-          selectedItemColor: AppTheme.primaryColor,
-          unselectedItemColor: Colors.grey.shade600,
-          selectedLabelStyle: const TextStyle(
-            fontWeight: FontWeight.w600,
-            fontSize: 12,
-          ),
-          unselectedLabelStyle: const TextStyle(
+  Widget _buildPointsHero(dynamic points) {
+    final textTheme = Theme.of(context).textTheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          context.t('Puan bakiyeniz'),
+          style: textTheme.bodyMedium?.copyWith(
+            color: AppTheme.mutedColor,
             fontWeight: FontWeight.w500,
-            fontSize: 11,
           ),
-          currentIndex: 0,
-          onTap: (index) {
-            switch (index) {
-              case 0:
-                // Already on dashboard
-                break;
-              case 1:
-                Navigator.of(context).pushReplacementNamed('/campaigns');
-                break;
-              case 2:
-                _generateQRCode();
-                break;
-              case 3:
-                Navigator.of(context).pushReplacementNamed('/redeem');
-                break;
-              case 4:
-                Navigator.of(context).pushNamed('/wheel');
-                break;
-              case 5:
-                Navigator.of(context).push(
-                  MaterialPageRoute(
-                    builder: (context) => const BranchesScreen(),
+        ),
+        const SizedBox(height: 2),
+        Row(
+          children: [
+            Flexible(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  _formatPoints(points),
+                  style: textTheme.headlineLarge?.copyWith(
+                    fontSize: 48,
+                    height: 1.1,
+                    letterSpacing: -1.5,
                   ),
-                );
-                break;
-            }
-          },
-          items: const [
-            BottomNavigationBarItem(
-              icon: Icon(Icons.home_rounded),
-              label: 'Ana Sayfa',
+                ),
+              ),
             ),
-            BottomNavigationBarItem(
-              icon: Icon(Icons.campaign_rounded),
-              label: 'Kampanyalar',
+            const SizedBox(width: 6),
+            const Icon(Icons.star_rounded,
+                color: AppTheme.accentColor, size: 30),
+          ],
+        ),
+        const SizedBox(height: 16),
+        Row(
+          children: [
+            Expanded(
+              child: _buildStat(
+                context.t('Bu ay kazanılan'),
+                context.t('+{points} puan',
+                    {'points': _formatPoints(_dashboardData?['monthly_points'] ?? 0)}),
+              ),
             ),
-            BottomNavigationBarItem(
-              icon: Icon(Icons.qr_code_scanner_rounded),
-              label: 'QR Oluştur',
+            Expanded(
+              child: _buildStat(
+                context.t('Toplam işlem'),
+                _formatPoints(_dashboardData?['total_transactions'] ?? 0),
+              ),
             ),
-            BottomNavigationBarItem(
-              icon: Icon(Icons.redeem_rounded),
-              label: 'Puan Kullan',
+          ],
+        ),
+        const SizedBox(height: 20),
+        const Divider(height: 1, thickness: 1, color: AppTheme.cardBorder),
+      ],
+    );
+  }
+
+  Widget _buildStat(String label, String value) {
+    final textTheme = Theme.of(context).textTheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(label, style: textTheme.bodySmall),
+        const SizedBox(height: 2),
+        Text(value, style: textTheme.titleMedium),
+      ],
+    );
+  }
+
+  Widget _buildSectionHeader(String title, {Widget? trailing}) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 28, bottom: 12),
+      child: SizedBox(
+        height: 32,
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(title,
+                  style: Theme.of(context).textTheme.titleMedium),
             ),
-            BottomNavigationBarItem(
-              icon: Icon(Icons.casino_rounded),
-              label: 'Şans Çarkı',
-            ),
-            BottomNavigationBarItem(
-              icon: Icon(Icons.store_rounded),
-              label: 'Şubelerimiz',
-            ),
+            if (trailing != null) trailing,
           ],
         ),
       ),
     );
   }
 
-  Widget _buildMostVisitedBranchCard(Map<String, dynamic> branch) {
+  Widget _buildIconCircle(IconData icon) {
     return Container(
-      padding: const EdgeInsets.all(20),
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [
-            Colors.amber.shade400,
-            Colors.orange.shade500,
-          ],
-        ),
-        borderRadius: BorderRadius.circular(16),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.amber.withOpacity(0.3),
-            blurRadius: 8,
-            offset: const Offset(0, 4),
-          ),
-        ],
+      width: 40,
+      height: 40,
+      decoration: const BoxDecoration(
+        color: AppTheme.accentSoft,
+        shape: BoxShape.circle,
       ),
+      child: Icon(icon, color: AppTheme.primaryColor, size: 20),
+    );
+  }
+
+  Widget _buildInfoCard({
+    required IconData icon,
+    required String label,
+    required String title,
+    String? subtitle,
+  }) {
+    final textTheme = Theme.of(context).textTheme;
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: AppTheme.cardDecoration,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
+          _buildIconCircle(icon),
+          const SizedBox(height: 12),
+          Text(label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: textTheme.bodySmall),
+          const SizedBox(height: 2),
+          Text(
+            title,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: textTheme.titleMedium?.copyWith(fontSize: 15),
+          ),
+          if (subtitle != null) ...[
+            const SizedBox(height: 4),
+            Text(subtitle,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: textTheme.bodySmall),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildBranchCard(Map<String, dynamic> branch) {
+    return _buildInfoCard(
+      icon: Icons.storefront_outlined,
+      label: context.t('En çok ziyaret'),
+      title: branch['name'] ?? context.t('Bilinmeyen Şube'),
+      subtitle: context.t('{count} ziyaret',
+          {'count': '${branch['visit_count']}'}),
+    );
+  }
+
+  Widget _buildFavoriteProductCard(Map<String, dynamic> product) {
+    final suggested = product['is_suggested'] == true;
+    final points = product['points_required'] ?? product['points'] ?? 0;
+    return _buildInfoCard(
+      icon: Icons.favorite_border_rounded,
+      label: suggested ? context.t('Önerilen') : context.t('En sevilen ürün'),
+      title: product['name'] ?? context.t('Bilinmeyen Ürün'),
+      subtitle: suggested
+          ? context.t('Size özel · {points} puan', {'points': '$points'})
+          : context.t('{count} kez · {points} puan',
+              {'count': '${product['redemption_count']}', 'points': '$points'}),
+    );
+  }
+
+  Widget _buildSurveyTile() {
+    final textTheme = Theme.of(context).textTheme;
+    final hasSurveys = _activeSurveys.isNotEmpty;
+    return Material(
+      color: AppTheme.cardBg,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+        side: const BorderSide(color: AppTheme.cardBorder),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () {
+          if (hasSurveys) {
+            _showSurveyDialog(_activeSurveys.first);
+          } else if (!_isLoadingSurveys) {
+            _loadActiveSurveys();
+          }
+        },
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Row(
             children: [
-              Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: Colors.white.withOpacity(0.2),
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: const Icon(
-                  Icons.store_rounded,
-                  color: Colors.white,
-                  size: 24,
-                ),
-              ),
-              const SizedBox(width: 16),
+              _buildIconCircle(Icons.poll_outlined),
+              const SizedBox(width: 12),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'En Çok Ziyaret Edilen Şube',
-                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                            color: Colors.white,
-                            fontWeight: FontWeight.w600,
-                          ),
+                      context.t('Deneyimini değerlendir'),
+                      style: textTheme.titleMedium?.copyWith(fontSize: 15),
                     ),
-                    const SizedBox(height: 4),
+                    const SizedBox(height: 2),
                     Text(
-                      '${branch['visit_count']} ziyaret',
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                            color: Colors.white.withOpacity(0.9),
-                          ),
+                      hasSurveys
+                          ? context.t('{count} aktif anket',
+                              {'count': '${_activeSurveys.length}'})
+                          : context.t('Şu anda aktif anket yok'),
+                      style: textTheme.bodySmall,
                     ),
                   ],
                 ),
               ),
+              const SizedBox(width: 12),
+              if (_isLoadingSurveys)
+                const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              else
+                Icon(
+                  hasSurveys
+                      ? Icons.chevron_right_rounded
+                      : Icons.refresh_rounded,
+                  color: AppTheme.mutedColor,
+                ),
             ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTopProductsSection() {
+    if (_isLoadingTopProducts) {
+      return Column(
+        children: [
+          _buildSectionHeader(context.t('Favori Ürünlerimiz')),
+          _buildSkeletonBox(height: 148, radius: AppTheme.radiusMd),
+        ],
+      );
+    }
+    if (_topProducts.isEmpty) return const SizedBox.shrink();
+
+    return Column(
+      children: [
+        _buildSectionHeader(context.t('Favori Ürünlerimiz')),
+        SizedBox(
+          height: 146,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            itemCount: _topProducts.length,
+            separatorBuilder: (context, index) => const SizedBox(width: 18),
+            itemBuilder: (context, index) =>
+                _buildTopProductItem(_topProducts[index]),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildTopProductItem(Map<String, dynamic> product) {
+    const placeholder = Icon(Icons.local_cafe_outlined,
+        color: Colors.white, size: 30);
+
+    final image = ClipOval(
+      child: product['image_url'] != null
+          ? Image.network(
+              product['image_url'],
+              fit: BoxFit.cover,
+              loadingBuilder: (context, child, loadingProgress) {
+                if (loadingProgress == null) return child;
+                return const Center(child: placeholder);
+              },
+              errorBuilder: (context, error, stackTrace) =>
+                  const Center(child: placeholder),
+            )
+          : const Center(child: placeholder),
+    );
+
+    return SizedBox(
+      width: 100,
+      child: Column(
+        children: [
+          GestureDetector(
+            onTap: () => _showProductImageDialog(product),
+            child: Container(
+              width: 96,
+              height: 96,
+              padding: const EdgeInsets.all(5),
+              decoration: const BoxDecoration(
+                color: AppTheme.primaryColor,
+                shape: BoxShape.circle,
+              ),
+              child: image,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            product['name'] ?? context.t('Ürün'),
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            textAlign: TextAlign.center,
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  height: 1.2,
+                ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showProductImageDialog(Map<String, dynamic> product) {
+    showDialog(
+      context: context,
+      builder: (context) {
+        return Dialog(
+          backgroundColor: Colors.transparent,
+          insetPadding: const EdgeInsets.all(32),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              GestureDetector(
+                onTap: () => Navigator.of(context).pop(),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+                  child: AspectRatio(
+                    aspectRatio: 1,
+                    child: product['image_url'] != null
+                        ? Image.network(
+                            product['image_url'],
+                            fit: BoxFit.cover,
+                            errorBuilder: (context, error, stackTrace) =>
+                                Container(
+                              color: AppTheme.primaryColor,
+                              child: const Icon(Icons.local_cafe_outlined,
+                                  color: Colors.white, size: 64),
+                            ),
+                          )
+                        : Container(
+                            color: AppTheme.primaryColor,
+                            child: const Icon(Icons.local_cafe_outlined,
+                                color: Colors.white, size: 64),
+                          ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Text(
+                product['name'] ?? context.t('Ürün'),
+                textAlign: TextAlign.center,
+                style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                      color: Colors.white,
+                    ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildRatingSection() {
+    if (_purchaseHistory.isEmpty) {
+      return Container(
+        width: double.infinity,
+        padding: const EdgeInsets.all(16),
+        decoration: AppTheme.cardDecoration,
+        child: Text(
+          _isLoadingPurchaseHistory
+              ? context.t('Yükleniyor...')
+              : context.t('Henüz puanlanacak ürün yok.'),
+          style: Theme.of(context).textTheme.bodySmall,
+        ),
+      );
+    }
+    return SizedBox(
+      height: 176,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        clipBehavior: Clip.none,
+        itemCount: _purchaseHistory.length,
+        separatorBuilder: (context, index) => const SizedBox(width: 12),
+        itemBuilder: (context, index) =>
+            _buildRatingProductCard(_purchaseHistory[index]),
+      ),
+    );
+  }
+
+  Widget _buildRatingProductCard(Map<String, dynamic> product) {
+    final textTheme = Theme.of(context).textTheme;
+    final bool hasRating = product['user_rating'] != null;
+    final int userRating = product['user_rating'] ?? 0;
+    const placeholder = Icon(Icons.local_cafe_outlined,
+        color: AppTheme.primaryColor, size: 24);
+
+    return Container(
+      width: 144,
+      padding: const EdgeInsets.all(12),
+      decoration: AppTheme.cardDecoration,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          ClipRRect(
+            borderRadius: BorderRadius.circular(AppTheme.radiusSm),
+            child: Container(
+              width: double.infinity,
+              height: 56,
+              color: AppTheme.accentSoft,
+              child: product['image_url'] != null
+                  ? Image.network(
+                      product['image_url'],
+                      fit: BoxFit.cover,
+                      errorBuilder: (context, error, stackTrace) =>
+                          placeholder,
+                    )
+                  : placeholder,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            product['name'] ?? context.t('Ürün'),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
+          ),
+          if (product['purchase_date'] != null)
+            Text(_formatDate(product['purchase_date']),
+                style: textTheme.bodySmall),
+          const Spacer(),
+          if (hasRating)
+            Row(
+              children: List.generate(5, (starIndex) {
+                return Icon(
+                  starIndex < userRating
+                      ? Icons.star_rounded
+                      : Icons.star_outline_rounded,
+                  color: AppTheme.accentColor,
+                  size: 18,
+                );
+              }),
+            )
+          else
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton(
+                onPressed: () => _showRatingDialog(product),
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(0, 32),
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  textStyle: textTheme.labelLarge?.copyWith(fontSize: 13),
+                ),
+                child: Text(context.t('Puanla')),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSkeletonBox({double? width, required double height, double radius = AppTheme.radiusSm}) {
+    return Container(
+      width: width,
+      height: height,
+      decoration: BoxDecoration(
+        color: AppTheme.accentSoft,
+        borderRadius: BorderRadius.circular(radius),
+      ),
+    );
+  }
+
+  Widget _buildSkeleton() {
+    return ListView(
+      physics: const NeverScrollableScrollPhysics(),
+      padding: const EdgeInsets.fromLTRB(20, 12, 20, 96),
+      children: [
+        Align(
+          alignment: Alignment.centerLeft,
+          child: _buildSkeletonBox(width: 160, height: 44),
+        ),
+        const SizedBox(height: 32),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: _buildSkeletonBox(width: 200, height: 56),
+        ),
+        const SizedBox(height: 16),
+        _buildSkeletonBox(height: 40),
+        const SizedBox(height: 48),
+        Row(
+          children: [
+            Expanded(
+              child: _buildSkeletonBox(
+                  height: 140, radius: AppTheme.radiusMd),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: _buildSkeletonBox(
+                  height: 140, radius: AppTheme.radiusMd),
+            ),
+          ],
+        ),
+        const SizedBox(height: 28),
+        _buildSkeletonBox(height: 72, radius: AppTheme.radiusMd),
+      ],
+    );
+  }
+
+  Widget _buildErrorState() {
+    final textTheme = Theme.of(context).textTheme;
+    return Padding(
+      padding: const EdgeInsets.only(top: 72),
+      child: Column(
+        children: [
+          Container(
+            width: 56,
+            height: 56,
+            decoration: const BoxDecoration(
+              color: AppTheme.dangerSoft,
+              shape: BoxShape.circle,
+            ),
+            child: const Icon(Icons.error_outline_rounded,
+                color: AppTheme.dangerColor),
           ),
           const SizedBox(height: 16),
-          Container(
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: Colors.white.withOpacity(0.15),
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  branch['name'] ?? 'Bilinmeyen Şube',
-                  style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                        color: Colors.white,
-                        fontWeight: FontWeight.bold,
-                      ),
-                ),
-                if (branch['address'] != null) ...[
-                  const SizedBox(height: 8),
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Icon(
-                        Icons.location_on_rounded,
-                        color: Colors.white70,
-                        size: 16,
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          branch['address'],
-                          style:
-                              Theme.of(context).textTheme.bodyMedium?.copyWith(
-                                    color: Colors.white.withOpacity(0.9),
-                                  ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-                if (branch['phone'] != null) ...[
-                  const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      const Icon(
-                        Icons.phone_rounded,
-                        color: Colors.white70,
-                        size: 16,
-                      ),
-                      const SizedBox(width: 8),
-                      Text(
-                        branch['phone'],
-                        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                              color: Colors.white.withOpacity(0.9),
-                            ),
-                      ),
-                    ],
-                  ),
-                ],
-                if (branch['working_hours'] != null) ...[
-                  const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      const Icon(
-                        Icons.access_time_rounded,
-                        color: Colors.white70,
-                        size: 16,
-                      ),
-                      const SizedBox(width: 8),
-                      Text(
-                        branch['working_hours'],
-                        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                              color: Colors.white.withOpacity(0.9),
-                            ),
-                      ),
-                    ],
-                  ),
-                ],
-              ],
-            ),
+          Text(context.t('Bilgiler yüklenemedi'), style: textTheme.titleMedium),
+          const SizedBox(height: 4),
+          Text(
+            context.t('İnternet bağlantınızı kontrol edip tekrar deneyin.'),
+            textAlign: TextAlign.center,
+            style: textTheme.bodyMedium?.copyWith(color: AppTheme.mutedColor),
+          ),
+          const SizedBox(height: 16),
+          ElevatedButton(
+            onPressed: _retry,
+            child: Text(context.t('Tekrar dene')),
           ),
         ],
-      ),
-    );
-  }
-
-  Widget _buildCompactMostVisitedBranchCard(Map<String, dynamic> branch) {
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [
-            Colors.amber.shade400,
-            Colors.orange.shade500,
-          ],
-        ),
-        borderRadius: BorderRadius.circular(16),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.amber.withOpacity(0.3),
-            blurRadius: 8,
-            offset: const Offset(0, 4),
-          ),
-        ],
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          // Üst kısım - ikon ve başlık
-          Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.all(6),
-                decoration: BoxDecoration(
-                  color: Colors.white.withOpacity(0.2),
-                  borderRadius: BorderRadius.circular(6),
-                ),
-                child: const Icon(
-                  Icons.store_rounded,
-                  color: Colors.white,
-                  size: 16,
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'En Çok Ziyaret',
-                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                            color: Colors.white,
-                            fontWeight: FontWeight.w600,
-                            fontSize: 12,
-                          ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    Text(
-                      '${branch['visit_count']} ziyaret',
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                            color: Colors.white.withOpacity(0.9),
-                            fontSize: 10,
-                          ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-
-          const SizedBox(height: 10),
-
-          // Alt kısım - şube bilgileri
-          Container(
-            padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(
-              color: Colors.white.withOpacity(0.15),
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                // Şube adı
-                Text(
-                  branch['name'] ?? 'Bilinmeyen Şube',
-                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                        color: Colors.white,
-                        fontWeight: FontWeight.bold,
-                        fontSize: 13,
-                      ),
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                ),
-
-                // Adres bilgisi
-                if (branch['address'] != null) ...[
-                  const SizedBox(height: 6),
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Icon(
-                        Icons.location_on_rounded,
-                        color: Colors.white70,
-                        size: 12,
-                      ),
-                      const SizedBox(width: 4),
-                      Expanded(
-                        child: Text(
-                          branch['address'],
-                          style:
-                              Theme.of(context).textTheme.bodySmall?.copyWith(
-                                    color: Colors.white.withOpacity(0.9),
-                                    fontSize: 10,
-                                  ),
-                          maxLines: 3,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildCompactMostFavoriteProductCard(Map<String, dynamic> product) {
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [
-            Colors.purple.shade400,
-            Colors.deepPurple.shade500,
-          ],
-        ),
-        borderRadius: BorderRadius.circular(16),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.purple.withOpacity(0.3),
-            blurRadius: 8,
-            offset: const Offset(0, 4),
-          ),
-        ],
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          // Üst kısım - ikon ve başlık
-          Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.all(6),
-                decoration: BoxDecoration(
-                  color: Colors.white.withOpacity(0.2),
-                  borderRadius: BorderRadius.circular(6),
-                ),
-                child: const Icon(
-                  Icons.favorite_rounded,
-                  color: Colors.white,
-                  size: 16,
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      product['is_suggested'] == true
-                          ? 'Önerilen'
-                          : 'En Sevilen Ürün',
-                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                            color: Colors.white,
-                            fontWeight: FontWeight.w600,
-                            fontSize: 12,
-                          ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    Text(
-                      product['is_suggested'] == true
-                          ? 'Size özel'
-                          : '${product['redemption_count']} kez',
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                            color: Colors.white.withOpacity(0.9),
-                            fontSize: 10,
-                          ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-
-          const SizedBox(height: 10),
-
-          // Alt kısım - ürün bilgileri
-          Container(
-            padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(
-              color: Colors.white.withOpacity(0.15),
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                // Ürün adı
-                Text(
-                  product['name'] ?? 'Bilinmeyen Ürün',
-                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                        color: Colors.white,
-                        fontWeight: FontWeight.bold,
-                        fontSize: 13,
-                      ),
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                ),
-
-                const SizedBox(height: 6),
-
-                // Puan ve kategori bilgisi
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    // Puan bilgisi
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 6, vertical: 3),
-                      decoration: BoxDecoration(
-                        color: Colors.white.withOpacity(0.25),
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Icon(
-                            Icons.stars_rounded,
-                            color: Colors.white,
-                            size: 12,
-                          ),
-                          const SizedBox(width: 3),
-                          Text(
-                            '${product['points_required'] ?? product['points'] ?? 0}',
-                            style:
-                                Theme.of(context).textTheme.bodySmall?.copyWith(
-                                      color: Colors.white,
-                                      fontWeight: FontWeight.w600,
-                                      fontSize: 11,
-                                    ),
-                          ),
-                        ],
-                      ),
-                    ),
-
-                    // Kategori bilgisi (varsa)
-                    if (product['category_name'] != null)
-                      Expanded(
-                        child: Text(
-                          product['category_name'],
-                          style:
-                              Theme.of(context).textTheme.bodySmall?.copyWith(
-                                    color: Colors.white.withOpacity(0.8),
-                                    fontSize: 10,
-                                  ),
-                          textAlign: TextAlign.end,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildRateYourDrinksCard() {
-    return GestureDetector(
-      onTap: () {
-        if (_purchaseHistory.isEmpty && !_isLoadingPurchaseHistory) {
-          _loadPurchaseHistory();
-        }
-      },
-      child: Container(
-        padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: [
-              Colors.pink.shade400,
-              Colors.red.shade500,
-            ],
-          ),
-          borderRadius: BorderRadius.circular(16),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.pink.withOpacity(0.3),
-              blurRadius: 8,
-              offset: const Offset(0, 4),
-            ),
-          ],
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: Colors.white.withOpacity(0.2),
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: const Icon(
-                        Icons.rate_review_rounded,
-                        color: Colors.white,
-                        size: 24,
-                      ),
-                    ),
-                    const Spacer(),
-                    if (_isLoadingPurchaseHistory)
-                      const SizedBox(
-                        width: 20,
-                        height: 20,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
-                        ),
-                      )
-                    else if (_purchaseHistory.isNotEmpty)
-                      IconButton(
-                        onPressed: _loadPurchaseHistory,
-                        icon: const Icon(
-                          Icons.refresh_rounded,
-                          color: Colors.white,
-                          size: 20,
-                        ),
-                      )
-                    else
-                      Icon(
-                        Icons.arrow_forward_ios_rounded,
-                        color: Colors.white.withOpacity(0.8),
-                        size: 16,
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                Text(
-                  'İçeceğini Puanla',
-                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                        color: Colors.white,
-                        fontWeight: FontWeight.w600,
-                        fontSize: 14,
-                      ),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  'Aldığın ürünleri değerlendir',
-                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        color: Colors.white.withOpacity(0.9),
-                        fontSize: 11,
-                      ),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ],
-            ),
-            if (_purchaseHistory.isNotEmpty) ...[
-              const SizedBox(height: 16),
-              Container(
-                height: 120,
-                child: ListView.builder(
-                  scrollDirection: Axis.horizontal,
-                  itemCount: _purchaseHistory.length,
-                  itemBuilder: (context, index) {
-                    final product = _purchaseHistory[index];
-                    return _buildRatingProductCard(product);
-                  },
-                ),
-              ),
-            ] else if (_purchaseHistory.isEmpty && !_isLoadingPurchaseHistory) ...[
-              const SizedBox(height: 12),
-              Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: Colors.white.withOpacity(0.15),
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Text(
-                  'Ürünleri puanlayın',
-                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        color: Colors.white.withOpacity(0.9),
-                      ),
-                ),
-              ),
-            ],
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildSurveyCard() {
-    return GestureDetector(
-      onTap: () {
-        if (_activeSurveys.isEmpty && !_isLoadingSurveys) {
-          _loadActiveSurveys();
-        } else if (_activeSurveys.isNotEmpty) {
-          _showSurveyDialog(_activeSurveys.first);
-        }
-      },
-      child: Container(
-        padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: [
-              Colors.indigo.shade400,
-              Colors.purple.shade500,
-            ],
-          ),
-          borderRadius: BorderRadius.circular(16),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.indigo.withOpacity(0.3),
-              blurRadius: 8,
-              offset: const Offset(0, 4),
-            ),
-          ],
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: Colors.white.withOpacity(0.2),
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: const Icon(
-                        Icons.poll_rounded,
-                        color: Colors.white,
-                        size: 24,
-                      ),
-                    ),
-                    const Spacer(),
-                    if (_isLoadingSurveys)
-                      const SizedBox(
-                        width: 20,
-                        height: 20,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
-                        ),
-                      )
-                    else if (_activeSurveys.isNotEmpty)
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                        decoration: BoxDecoration(
-                          color: Colors.white.withOpacity(0.2),
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        child: Text(
-                          '${_activeSurveys.length}',
-                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                                color: Colors.white,
-                                fontWeight: FontWeight.bold,
-                              ),
-                        ),
-                      )
-                    else
-                      Icon(
-                        Icons.arrow_forward_ios_rounded,
-                        color: Colors.white.withOpacity(0.8),
-                        size: 16,
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                Text(
-                  'Deneyimini Değerlendir',
-                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                        color: Colors.white,
-                        fontWeight: FontWeight.w600,
-                        fontSize: 14,
-                      ),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  'Anket doldur ve görüş bildir',
-                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        color: Colors.white.withOpacity(0.9),
-                        fontSize: 11,
-                      ),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ],
-            ),
-            if (_activeSurveys.isNotEmpty) ...[
-              const SizedBox(height: 12),
-              Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: Colors.white.withOpacity(0.15),
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Text(
-                  'Görüşlerinizi paylaşın',
-                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        color: Colors.white.withOpacity(0.9),
-                      ),
-                ),
-              ),
-            ],
-          ],
-        ),
       ),
     );
   }
@@ -1665,41 +1479,39 @@ class _DashboardScreenState extends State<DashboardScreen> {
     showDialog(
       context: context,
       builder: (context) => Dialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        child: Container(
+        shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(AppTheme.radiusMd)),
+        child: Padding(
           padding: const EdgeInsets.all(24),
-          decoration: AppTheme.cardDecoration,
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
               Container(
-                width: 80,
-                height: 80,
-                decoration: BoxDecoration(
-                  color: Colors.indigo.withOpacity(0.1),
-                  borderRadius: BorderRadius.circular(40),
+                width: 64,
+                height: 64,
+                decoration: const BoxDecoration(
+                  color: AppTheme.accentSoft,
+                  shape: BoxShape.circle,
                 ),
                 child: const Icon(
-                  Icons.poll_rounded,
-                  color: Colors.indigo,
-                  size: 40,
+                  Icons.poll_outlined,
+                  color: AppTheme.primaryColor,
+                  size: 30,
                 ),
               ),
               const SizedBox(height: 20),
               Text(
-                survey['title'] ?? 'Anket',
-                style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                      color: Colors.black87,
-                      fontWeight: FontWeight.bold,
-                    ),
+                survey['title'] ?? context.t('Anket'),
+                style: Theme.of(context).textTheme.titleLarge,
                 textAlign: TextAlign.center,
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 8),
               Text(
-                survey['description'] ?? 'Görüşlerinizi paylaşın',
-                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                      color: Colors.black87,
-                    ),
+                survey['description'] ?? context.t('Görüşlerinizi paylaşın'),
+                style: Theme.of(context)
+                    .textTheme
+                    .bodyMedium
+                    ?.copyWith(color: AppTheme.mutedColor),
                 textAlign: TextAlign.center,
               ),
               const SizedBox(height: 24),
@@ -1708,13 +1520,13 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   Expanded(
                     child: TextButton(
                       onPressed: () => Navigator.of(context).pop(),
-                      child: const Text('İptal'),
+                      child: Text(context.t('İptal')),
                     ),
                   ),
                   const SizedBox(width: 12),
                   Expanded(
                     child: CustomButton(
-                      text: 'Başla',
+                      text: context.t('Başla'),
                       onPressed: () {
                         Navigator.of(context).pop();
                         Navigator.of(context).pushNamed('/survey', arguments: survey);
@@ -1726,130 +1538,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
             ],
           ),
         ),
-      ),
-    );
-  }
-
-  Widget _buildRatingProductCard(Map<String, dynamic> product) {
-    final bool hasRating = product['user_rating'] != null;
-    final int userRating = product['user_rating'] ?? 0;
-    
-    // Debug: Print product rating info
-    print('Product: ${product['name']}, ID: ${product['id']}, Redemption ID: ${product['redemption_id']}, Rating: ${product['user_rating']}');
-    
-    return Container(
-      width: 130,
-      margin: const EdgeInsets.only(right: 8),
-      padding: const EdgeInsets.all(8),
-      decoration: BoxDecoration(
-        color: Colors.white.withOpacity(0.15),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: Colors.white.withOpacity(0.3),
-          width: 1,
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          // Product image or icon
-          Container(
-            width: double.infinity,
-            height: 32,
-            decoration: BoxDecoration(
-              color: Colors.white.withOpacity(0.2),
-              borderRadius: BorderRadius.circular(6),
-            ),
-            child: product['image_url'] != null
-                ? ClipRRect(
-                    borderRadius: BorderRadius.circular(6),
-                    child: Image.network(
-                      product['image_url'],
-                      fit: BoxFit.cover,
-                      errorBuilder: (context, error, stackTrace) {
-                        return const Icon(
-                          Icons.local_drink_rounded,
-                          color: Colors.white,
-                          size: 16,
-                        );
-                      },
-                    ),
-                  )
-                : const Icon(
-                    Icons.local_drink_rounded,
-                    color: Colors.white,
-                    size: 16,
-                  ),
-          ),
-          const SizedBox(height: 6),
-          // Product name
-          Text(
-            product['name'] ?? 'Ürün',
-            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                  color: Colors.white,
-                  fontWeight: FontWeight.w600,
-                  fontSize: 11,
-                ),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
-          const SizedBox(height: 3),
-          // Purchase date
-          if (product['purchase_date'] != null)
-            Text(
-              _formatDate(product['purchase_date']),
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: Colors.white.withOpacity(0.8),
-                    fontSize: 9,
-                  ),
-            ),
-          const Spacer(),
-          // Rating section
-          if (hasRating)
-            Row(
-              children: [
-                ...List.generate(5, (starIndex) {
-                  return Icon(
-                    starIndex < userRating
-                        ? Icons.star_rounded
-                        : Icons.star_outline_rounded,
-                    color: Colors.amber,
-                    size: 12,
-                  );
-                }),
-              ],
-            )
-          else
-            GestureDetector(
-              onTap: () => _showRatingDialog(product),
-              child: Container(
-                padding: const EdgeInsets.symmetric(vertical: 3, horizontal: 6),
-                decoration: BoxDecoration(
-                  color: Colors.white.withOpacity(0.2),
-                  borderRadius: BorderRadius.circular(6),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Icon(
-                      Icons.star_outline_rounded,
-                      color: Colors.white,
-                      size: 12,
-                    ),
-                    const SizedBox(width: 3),
-                    Text(
-                      'Puanla',
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                            color: Colors.white,
-                            fontSize: 9,
-                            fontWeight: FontWeight.w500,
-                          ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-        ],
       ),
     );
   }
@@ -1871,35 +1559,32 @@ class _DashboardScreenState extends State<DashboardScreen> {
       context: context,
       builder: (context) => StatefulBuilder(
         builder: (context, setDialogState) => Dialog(
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-          child: Container(
+          shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(AppTheme.radiusMd)),
+          child: Padding(
             padding: const EdgeInsets.all(24),
-            decoration: AppTheme.cardDecoration,
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
-                  'Ürünü Puanla',
-                  style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                        color: Colors.black87,
-                        fontWeight: FontWeight.bold,
-                      ),
+                  context.t('Ürünü Puanla'),
+                  style: Theme.of(context).textTheme.titleLarge,
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  product['name'] ?? 'Ürün',
-                  style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                        color: Colors.black54,
-                      ),
+                  product['name'] ?? context.t('Ürün'),
+                  style: Theme.of(context)
+                      .textTheme
+                      .bodyLarge
+                      ?.copyWith(color: AppTheme.mutedColor),
                   textAlign: TextAlign.center,
                 ),
                 if (product['purchase_date'] != null) ...[
                   const SizedBox(height: 4),
                   Text(
-                    'Satın alma: ${_formatDate(product['purchase_date'])}',
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          color: Colors.black45,
-                        ),
+                    context.t('Satın alma: {date}',
+                        {'date': _formatDate(product['purchase_date'])}),
+                    style: Theme.of(context).textTheme.bodySmall,
                     textAlign: TextAlign.center,
                   ),
                 ],
@@ -1920,8 +1605,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
                           index < selectedRating
                               ? Icons.star_rounded
                               : Icons.star_outline_rounded,
-                          color: Colors.amber,
-                          size: 32,
+                          color: AppTheme.accentColor,
+                          size: 36,
                         ),
                       ),
                     );
@@ -1932,10 +1617,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 TextField(
                   onChanged: (value) => comment = value,
                   decoration: InputDecoration(
-                    hintText: 'Yorumunuz (isteğe bağlı)',
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
+                    hintText: context.t('Yorumunuz (isteğe bağlı)'),
                     contentPadding: const EdgeInsets.all(12),
                   ),
                   maxLines: 3,
@@ -1946,16 +1628,13 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     Expanded(
                       child: TextButton(
                         onPressed: () => Navigator.of(context).pop(),
-                        child: Text(
-                          'İptal',
-                          style: TextStyle(color: Colors.grey.shade600),
-                        ),
+                        child: Text(context.t('İptal')),
                       ),
                     ),
                     const SizedBox(width: 12),
                     Expanded(
                       child: CustomButton(
-                        text: 'Puanla',
+                        text: context.t('Puanla'),
                         onPressed: selectedRating > 0
                             ? () => _submitRating(product, selectedRating, comment)
                             : null,
@@ -2004,9 +1683,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
         
         if (response['success'] == true) {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('Puanınız başarıyla kaydedildi!'),
-              backgroundColor: Colors.green,
+            SnackBar(
+              content: Text(LocaleService.translate(
+                  'Puanınız başarıyla kaydedildi!')),
+              backgroundColor: AppTheme.successColor,
             ),
           );
           
@@ -2015,206 +1695,99 @@ class _DashboardScreenState extends State<DashboardScreen> {
         } else {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
-              content: Text(response['error'] ?? 'Puanlama başarısız'),
-              backgroundColor: Colors.red,
+              content: Text(response['error'] ??
+                  LocaleService.translate('Puanlama başarısız')),
+              backgroundColor: AppTheme.dangerColor,
             ),
           );
         }
       }
     } catch (e) {
+      print('Rating error: $e');
       if (mounted) {
         Navigator.of(context).pop();
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Puanlama hatası: $e'),
-            backgroundColor: Colors.red,
+            content: Text(LocaleService.translate(
+                'Puanınız kaydedilemedi. Lütfen tekrar deneyin.')),
+            backgroundColor: AppTheme.dangerColor,
           ),
         );
       }
     }
   }
+}
 
-  Widget _buildMostFavoriteProductCard(Map<String, dynamic> product) {
-    return Container(
-      padding: const EdgeInsets.all(20),
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [
-            Colors.purple.shade400,
-            Colors.deepPurple.shade500,
-          ],
-        ),
-        borderRadius: BorderRadius.circular(16),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.purple.withOpacity(0.3),
-            blurRadius: 8,
-            offset: const Offset(0, 4),
-          ),
-        ],
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+/// Haber kartındaki çoklu görsel galerisi — yana kaydırılabilir, sayfa noktaları
+/// aktif görseli gösterir.
+class _NewsImageGallery extends StatefulWidget {
+  final List<String> imageUrls;
+
+  const _NewsImageGallery({required this.imageUrls});
+
+  @override
+  State<_NewsImageGallery> createState() => _NewsImageGalleryState();
+}
+
+class _NewsImageGalleryState extends State<_NewsImageGallery> {
+  final PageController _controller = PageController();
+  int _currentPage = 0;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final urls = widget.imageUrls;
+    return SizedBox(
+      height: 140,
+      child: Stack(
         children: [
-          Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: Colors.white.withOpacity(0.2),
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: const Icon(
-                  Icons.favorite_rounded,
-                  color: Colors.white,
-                  size: 24,
-                ),
-              ),
-              const SizedBox(width: 16),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      product['is_suggested'] == true
-                          ? 'Önerilen Ürün'
-                          : 'En Sevilen Ürün',
-                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                            color: Colors.white,
-                            fontWeight: FontWeight.w600,
-                          ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      product['is_suggested'] == true
-                          ? 'Size özel öneri'
-                          : '${product['redemption_count']} kez alındı',
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                            color: Colors.white.withOpacity(0.9),
-                          ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 16),
-          Container(
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: Colors.white.withOpacity(0.15),
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: Row(
-              children: [
-                // Ürün resmi
-                if (product['image_url'] != null)
-                  Container(
-                    width: 60,
-                    height: 60,
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(8),
-                      image: DecorationImage(
-                        image: NetworkImage(product['image_url']),
-                        fit: BoxFit.cover,
-                      ),
-                    ),
-                  )
-                else
-                  Container(
-                    width: 60,
-                    height: 60,
-                    decoration: BoxDecoration(
-                      color: Colors.white.withOpacity(0.2),
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: const Icon(
-                      Icons.shopping_bag_rounded,
-                      color: Colors.white,
-                      size: 30,
-                    ),
-                  ),
-
-                const SizedBox(width: 16),
-
-                // Ürün bilgileri
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        product['name'] ?? 'Bilinmeyen Ürün',
-                        style:
-                            Theme.of(context).textTheme.titleMedium?.copyWith(
-                                  color: Colors.white,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                      ),
-                      if (product['category_name'] != null) ...[
-                        const SizedBox(height: 4),
-                        Text(
-                          product['category_name'],
-                          style:
-                              Theme.of(context).textTheme.bodySmall?.copyWith(
-                                    color: Colors.white.withOpacity(0.8),
-                                  ),
-                        ),
-                      ],
-                      const SizedBox(height: 8),
-                      Row(
-                        children: [
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 8, vertical: 4),
-                            decoration: BoxDecoration(
-                              color: Colors.white.withOpacity(0.2),
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                const Icon(
-                                  Icons.stars_rounded,
-                                  color: Colors.white,
-                                  size: 14,
-                                ),
-                                const SizedBox(width: 4),
-                                Text(
-                                  '${product['points']} puan',
-                                  style: Theme.of(context)
-                                      .textTheme
-                                      .bodySmall
-                                      ?.copyWith(
-                                        color: Colors.white,
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                      if (product['description'] != null &&
-                          product['description'].isNotEmpty) ...[
-                        const SizedBox(height: 8),
-                        Text(
-                          product['description'],
-                          style:
-                              Theme.of(context).textTheme.bodySmall?.copyWith(
-                                    color: Colors.white.withOpacity(0.9),
-                                  ),
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-              ],
+          PageView.builder(
+            controller: _controller,
+            itemCount: urls.length,
+            onPageChanged: (index) => setState(() => _currentPage = index),
+            itemBuilder: (context, index) => Image.network(
+              urls[index],
+              width: double.infinity,
+              fit: BoxFit.cover,
+              errorBuilder: (_, __, ___) => Container(color: AppTheme.accentSoft),
+              loadingBuilder: (context, child, progress) {
+                if (progress == null) return child;
+                return Container(
+                  color: AppTheme.accentSoft,
+                  child: const Center(child: CircularProgressIndicator()),
+                );
+              },
             ),
           ),
+          if (urls.length > 1)
+            Positioned(
+              bottom: 8,
+              left: 0,
+              right: 0,
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  for (var i = 0; i < urls.length; i++)
+                    AnimatedContainer(
+                      duration: const Duration(milliseconds: 200),
+                      width: _currentPage == i ? 14 : 6,
+                      height: 6,
+                      margin: const EdgeInsets.symmetric(horizontal: 2),
+                      decoration: BoxDecoration(
+                        color: _currentPage == i
+                            ? Colors.white
+                            : Colors.white70,
+                        borderRadius: BorderRadius.circular(3),
+                      ),
+                    ),
+                ],
+              ),
+            ),
         ],
       ),
     );

@@ -39,6 +39,14 @@ def migrate_branch_table():
         else:
             print("'working_hours' kolonu zaten mevcut")
         
+        # reev_pasta_api_key kolonu yoksa ekle
+        if 'reev_pasta_api_key' not in columns:
+            print("'reev_pasta_api_key' kolonu ekleniyor...")
+            cursor.execute("ALTER TABLE branch ADD COLUMN reev_pasta_api_key VARCHAR(200)")
+            print("'reev_pasta_api_key' kolonu eklendi")
+        else:
+            print("'reev_pasta_api_key' kolonu zaten mevcut")
+        
         # Değişiklikleri kaydet
         conn.commit()
         

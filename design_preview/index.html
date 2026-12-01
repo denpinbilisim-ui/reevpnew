@@ -1,0 +1,427 @@
+<!DOCTYPE html>
+<html lang="tr" data-theme="yesil">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>REEV Points - Tasarım Önerisi</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+:root {
+  --font: 'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 24px; --s6: 32px;
+  --r-sm: 8px; --r-md: 16px; --r-lg: 24px;
+  --success: #2E7D4F; --success-bg: #E8F3EC;
+  --danger: #B3382C; --danger-bg: #FBECEA;
+  --warning: #A86A12; --warning-bg: #FBF1DF;
+}
+[data-theme="yesil"] {
+  --primary: #1F4B3F; --on-primary: #FFFFFF;
+  --accent: #B8893B; --accent-soft: #EEF3F0;
+  --bg: #FFFFFF; --surface: #FFFFFF; --border: #E7EBE9;
+  --text: #1C1F1E; --muted: #6A716E;
+}
+[data-theme="kahve"] {
+  --primary: #5B3A29; --on-primary: #FFFFFF;
+  --accent: #C8873E; --accent-soft: #F7EFE5;
+  --bg: #FFFFFF; --surface: #FFFFFF; --border: #EDE7DF;
+  --text: #1F1A17; --muted: #7A6F66;
+}
+[data-theme="minimal"] {
+  --primary: #111111; --on-primary: #FFFFFF;
+  --accent: #B08D57; --accent-soft: #F3F3F1;
+  --bg: #FFFFFF; --surface: #FFFFFF; --border: #E8E8E6;
+  --text: #111111; --muted: #6B6B6B;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { font-family: var(--font); background: #ECEAE7; color: #1b1b1b; line-height: 1.45; -webkit-font-smoothing: antialiased; }
+.page { max-width: 1480px; margin: 0 auto; padding: 32px 24px 64px; }
+.top { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-end; justify-content: space-between; margin-bottom: 28px; }
+.top h1 { font-size: 24px; font-weight: 700; letter-spacing: -0.02em; }
+.top p { font-size: 14px; color: #666; margin-top: 4px; max-width: 640px; }
+.switch { display: inline-flex; background: #fff; border: 1px solid #d9d6d1; border-radius: 999px; padding: 4px; }
+.switch button { font: 600 13px var(--font); border: 0; background: transparent; padding: 8px 16px; border-radius: 999px; cursor: pointer; color: #555; }
+.switch button.on { background: #1b1b1b; color: #fff; }
+h2.sec { font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacing: .08em; color: #777; margin: 36px 0 14px; }
+
+/* Token panel */
+.tokens { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+.panel { background: #fff; border: 1px solid #dedbd6; border-radius: 16px; padding: 20px; }
+.panel h3 { font-size: 13px; font-weight: 600; color: #777; margin-bottom: 14px; }
+.swatches { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+.sw { font-size: 11px; color: #666; }
+.sw i { display: block; height: 44px; border-radius: 10px; border: 1px solid rgba(0,0,0,.08); margin-bottom: 6px; }
+.type-row { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 6px 0; border-bottom: 1px dashed #eee; }
+.type-row:last-child { border: 0; }
+.type-row small { font-size: 11px; color: #999; white-space: nowrap; }
+.comp-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 12px; }
+
+/* Phones */
+.phones { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 28px; justify-items: center; }
+.phone-wrap { display: flex; flex-direction: column; align-items: center; gap: 12px; }
+.phone-wrap > span { font-size: 13px; font-weight: 600; color: #555; }
+.phone { width: 320px; height: 660px; background: var(--bg); color: var(--text); border-radius: 40px; border: 9px solid #18181a; position: relative; overflow: hidden; display: flex; flex-direction: column; box-shadow: 0 24px 50px rgba(0,0,0,.18); }
+.status { height: 34px; flex: none; display: flex; align-items: center; justify-content: space-between; padding: 0 22px; font-size: 12px; font-weight: 600; }
+.status b { width: 70px; height: 18px; background: #18181a; border-radius: 999px; }
+.screen { flex: 1; overflow-y: auto; padding: var(--s2) var(--s4) var(--s4); scrollbar-width: none; }
+.screen::-webkit-scrollbar { display: none; }
+.nav { flex: none; height: 66px; background: var(--surface); border-top: 1px solid var(--border); display: grid; grid-template-columns: repeat(5, 1fr); padding: 0 2px; }
+.nav a { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; font-size: 11px; font-weight: 500; color: var(--muted); text-decoration: none; white-space: nowrap; min-width: 0; }
+.nav a.on { color: var(--primary); font-weight: 600; }
+.scan { position: absolute; right: 14px; bottom: 78px; width: 56px; height: 56px; border-radius: 50%; border: 0; background: var(--primary); color: var(--on-primary); display: grid; place-items: center; cursor: pointer; box-shadow: 0 8px 20px rgba(0,0,0,.24); z-index: 2; }
+.scan svg { width: 26px; height: 26px; }
+svg.ic { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+svg.ic.sm { width: 18px; height: 18px; }
+
+/* Components */
+.h-title { font-size: 26px; font-weight: 700; letter-spacing: -0.025em; line-height: 1.2; }
+.h-sub { font-size: 13px; color: var(--muted); }
+.row { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); }
+.avatar { width: 40px; height: 40px; border-radius: 50%; background: var(--accent-soft); color: var(--primary); display: grid; place-items: center; font-weight: 700; font-size: 14px; }
+.hero { margin-top: var(--s5); padding-bottom: var(--s2); border-bottom: 1px solid var(--border); }
+.hero .lbl { font-size: 13px; color: var(--muted); font-weight: 500; }
+.hero .pts { display: flex; align-items: center; gap: 6px; font-size: 48px; font-weight: 700; letter-spacing: -0.03em; line-height: 1.1; margin-top: 2px; font-variant-numeric: tabular-nums; }
+.hero .pts svg { width: 26px; height: 26px; color: var(--accent); fill: var(--accent); }
+.hero .next { font-size: 13px; color: var(--muted); margin-bottom: var(--s4); }
+.hero .next strong { color: var(--text); font-weight: 600; }
+.track { position: relative; height: 6px; border-radius: 999px; background: var(--border); margin: 20px 8px 34px; }
+.track i { position: absolute; inset: 0 auto 0 0; background: var(--accent); border-radius: 999px; }
+.track span { position: absolute; top: 50%; width: 14px; height: 14px; border-radius: 50%; background: var(--surface); border: 2px solid var(--border); transform: translate(-50%, -50%); }
+.track span.hit { background: var(--accent); border-color: var(--accent); }
+.track em { position: absolute; top: 16px; left: 50%; transform: translateX(-50%); font-size: 11px; font-weight: 500; font-style: normal; color: var(--muted); white-space: nowrap; }
+.btn { font: 600 15px var(--font); height: 48px; padding: 0 var(--s5); border-radius: 999px; border: 1px solid transparent; display: inline-flex; align-items: center; justify-content: center; gap: var(--s2); cursor: pointer; }
+.btn.block { width: 100%; }
+.btn.primary { background: var(--primary); color: var(--on-primary); }
+.btn.ghost { background: var(--surface); color: var(--primary); border-color: var(--primary); }
+.btn.sm { height: 34px; font-size: 13px; padding: 0 var(--s4); }
+.fab { position: absolute; right: 16px; bottom: 76px; box-shadow: 0 8px 20px rgba(0,0,0,.22); z-index: 2; }
+.feature { overflow: hidden; }
+.feature .img { height: 124px; background: var(--accent-soft); color: var(--primary); display: grid; place-items: center; }
+.feature .img svg { width: 44px; height: 44px; }
+.feature .body { padding: var(--s4); }
+.feature b { font-size: 16px; font-weight: 600; display: block; }
+.feature p { font-size: 13px; color: var(--muted); margin: 4px 0 var(--s3); }
+.btn[disabled] { background: var(--border); color: var(--muted); cursor: default; }
+.sec-h { display: flex; align-items: baseline; justify-content: space-between; margin: var(--s5) 0 var(--s3); }
+.sec-h h4 { font-size: 16px; font-weight: 600; }
+.sec-h a { font-size: 13px; font-weight: 600; color: var(--primary); text-decoration: none; }
+.quick { display: grid; grid-template-columns: repeat(4, 1fr); gap: var(--s2); margin-top: var(--s4); }
+.quick div { display: flex; flex-direction: column; align-items: center; gap: 6px; font-size: 12px; font-weight: 500; color: var(--text); }
+.quick svg { color: var(--primary); width: 52px; height: 52px; padding: 15px; border-radius: 50%; background: var(--accent-soft); }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-md); }
+.camp { display: flex; gap: var(--s3); padding: var(--s3); align-items: center; }
+.thumb { width: 64px; height: 64px; border-radius: var(--r-sm); background: var(--accent-soft); color: var(--accent); display: grid; place-items: center; flex: none; }
+.camp b { font-size: 14px; font-weight: 600; display: block; }
+.camp p { font-size: 12px; color: var(--muted); margin-top: 2px; }
+.tag { display: inline-block; font-size: 11px; font-weight: 600; padding: 3px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--primary); margin-top: 6px; }
+.tag.ok { background: var(--success-bg); color: var(--success); }
+.tag.warn { background: var(--warning-bg); color: var(--warning); }
+.list > div { display: flex; align-items: center; gap: var(--s3); padding: var(--s3); border-bottom: 1px solid var(--border); }
+.list > div:last-child { border: 0; }
+.dot { width: 36px; height: 36px; border-radius: 50%; background: var(--bg); border: 1px solid var(--border); display: grid; place-items: center; color: var(--muted); flex: none; }
+.list b { font-size: 14px; font-weight: 500; display: block; }
+.list small { font-size: 12px; color: var(--muted); }
+.amt { margin-left: auto; font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.amt.plus { color: var(--success); }
+.chips { display: flex; gap: var(--s2); overflow-x: auto; margin: var(--s4) calc(-1 * var(--s4)) 0; padding: 0 var(--s4); scrollbar-width: none; }
+.chip { font-size: 13px; font-weight: 500; padding: 7px 14px; border-radius: 999px; background: var(--surface); border: 1px solid var(--border); white-space: nowrap; color: var(--text); }
+.chip.on { background: var(--primary); border-color: var(--primary); color: var(--on-primary); }
+.balance { display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; background: var(--accent-soft); color: var(--primary); padding: 6px 12px; border-radius: 999px; }
+.grid { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s3); margin-top: var(--s4); }
+.prod { overflow: hidden; display: flex; flex-direction: column; }
+.prod .img { height: 96px; background: var(--accent-soft); color: var(--primary); display: grid; place-items: center; }
+.prod .img svg { width: 34px; height: 34px; }
+.prod .body { padding: var(--s3); display: flex; flex-direction: column; gap: 2px; flex: 1; }
+.prod b { font-size: 14px; font-weight: 600; }
+.prod .p { font-size: 13px; color: var(--muted); margin-bottom: var(--s2); }
+.prod .p strong { color: var(--text); font-weight: 600; }
+.prod.locked .img { filter: grayscale(1); opacity: .6; }
+.dim { position: absolute; inset: 0; background: rgba(0,0,0,.45); }
+.sheet { position: absolute; left: 0; right: 0; bottom: 0; background: var(--surface); border-radius: var(--r-lg) var(--r-lg) 0 0; padding: var(--s3) var(--s5) var(--s5); text-align: center; }
+.grab { width: 36px; height: 4px; border-radius: 999px; background: var(--border); margin: 0 auto var(--s4); }
+.sheet h4 { font-size: 18px; font-weight: 700; }
+.sheet p { font-size: 13px; color: var(--muted); margin-top: 4px; }
+.qr { width: 200px; height: 200px; margin: var(--s4) auto; padding: 12px; border: 1px solid var(--border); border-radius: var(--r-md); background: #fff; }
+.qr svg { width: 100%; height: 100%; display: block; }
+.timer { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; color: var(--warning); background: var(--warning-bg); padding: 6px 12px; border-radius: 999px; margin-bottom: var(--s4); font-variant-numeric: tabular-nums; }
+.sk { background: linear-gradient(90deg, var(--border) 25%, var(--bg) 50%, var(--border) 75%); background-size: 200% 100%; animation: sh 1.4s linear infinite; border-radius: var(--r-sm); }
+@keyframes sh { to { background-position: -200% 0; } }
+@media (prefers-reduced-motion: reduce) { .sk { animation: none; } }
+.state { text-align: center; padding: var(--s5) var(--s4); }
+.state .ico { width: 52px; height: 52px; border-radius: 50%; display: grid; place-items: center; margin: 0 auto var(--s3); background: var(--danger-bg); color: var(--danger); }
+.state .ico.n { background: var(--accent-soft); color: var(--primary); }
+.state b { font-size: 15px; font-weight: 600; display: block; }
+.state p { font-size: 13px; color: var(--muted); margin: 4px 0 var(--s3); }
+.cap { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: var(--s4) 0 var(--s2); }
+.themed { background: var(--bg); color: var(--text); border-radius: 12px; padding: 16px; border: 1px solid var(--border); }
+.note { font-size: 12px; color: #888; margin-top: 28px; }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute">
+  <defs>
+    <symbol id="i-home" viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></symbol>
+    <symbol id="i-gift" viewBox="0 0 24 24"><rect x="3" y="8" width="18" height="4" rx="1"/><path d="M5 12v8a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-8M12 8v13M12 8S10.5 3 8 3a2.5 2.5 0 0 0 0 5zM12 8s1.5-5 4-5a2.5 2.5 0 0 1 0 5z"/></symbol>
+    <symbol id="i-tag" viewBox="0 0 24 24"><path d="M3 12V4a1 1 0 0 1 1-1h8l9 9-9 9z"/><circle cx="7.5" cy="7.5" r="1.2"/></symbol>
+    <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-7 8-7s8 3 8 7"/></symbol>
+    <symbol id="i-qr" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM21 14v7h-4M17 21h0"/></symbol>
+    <symbol id="i-pin" viewBox="0 0 24 24"><path d="M12 21s7-6.2 7-11.5A7 7 0 0 0 5 9.500C5 14.800 12 21 12 21z"/><circle cx="12" cy="9.500" r="2.500"/></symbol>
+    <symbol id="i-wheel" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2"/><path d="M12 3v7M12 14v7M3 12h7M14 12h7"/></symbol>
+    <symbol id="i-cup" viewBox="0 0 24 24"><path d="M4 9h13v6a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5zM17 10h1.500a2.500 2.500 0 0 1 0 5H17M8 3v3M12 3v3"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7.500v5M12 16.200v.1"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+    <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 16V11a6 6 0 0 1 12 0v5l1.500 2h-15zM10 21h4"/></symbol>
+    <symbol id="i-star" viewBox="0 0 24 24"><path d="m12 3 2.700 5.600 6.100.8-4.500 4.300 1.100 6.100L12 16.900 6.600 19.800l1.100-6.100L3.200 9.400l6.100-.8z"/></symbol>
+  </defs>
+</svg>
+
+<div class="page">
+  <div class="top">
+    <div>
+      <h1>REEV Points - Tasarım Önerisi</h1>
+      <p>Açık ve minimal sürüm: beyaz zemin, bol boşluk, tek ana renk, hap biçimli butonlar. Sağdaki düğmeyle ana rengi değiştirebilirsiniz. Ekranlardaki veriler örnektir.</p>
+    </div>
+    <div class="switch" role="group" aria-label="Marka yönü">
+      <button class="on" data-t="yesil">Koyu yeşil</button>
+      <button data-t="kahve">Kahve</button>
+      <button data-t="minimal">Siyah</button>
+    </div>
+  </div>
+
+  <h2 class="sec">Tasarım sistemi</h2>
+  <div class="tokens">
+    <div class="panel">
+      <h3>Renkler</h3>
+      <div class="swatches">
+        <div class="sw"><i style="background:var(--primary)"></i>Ana</div>
+        <div class="sw"><i style="background:var(--accent)"></i>Vurgu</div>
+        <div class="sw"><i style="background:var(--accent-soft)"></i>Vurgu açık</div>
+        <div class="sw"><i style="background:var(--bg)"></i>Zemin</div>
+        <div class="sw"><i style="background:var(--surface)"></i>Kart</div>
+        <div class="sw"><i style="background:var(--border)"></i>Kenarlık</div>
+        <div class="sw"><i style="background:var(--text)"></i>Metin</div>
+        <div class="sw"><i style="background:var(--muted)"></i>İkincil metin</div>
+        <div class="sw"><i style="background:var(--success)"></i>Başarı</div>
+        <div class="sw"><i style="background:var(--warning)"></i>Uyarı</div>
+        <div class="sw"><i style="background:var(--danger)"></i>Hata</div>
+      </div>
+    </div>
+    <div class="panel">
+      <h3>Yazı ölçeği (Inter)</h3>
+      <div class="type-row"><span style="font-size:48px;font-weight:700;letter-spacing:-.03em;line-height:1">1.240</span><small>48 / 700 - Bakiye</small></div>
+      <div class="type-row"><span style="font-size:26px;font-weight:700;letter-spacing:-.025em">Sayfa başlığı</span><small>26 / 700</small></div>
+      <div class="type-row"><span style="font-size:16px;font-weight:600">Bölüm başlığı</span><small>16 / 600</small></div>
+      <div class="type-row"><span style="font-size:14px">Gövde metni</span><small>14 / 400</small></div>
+      <div class="type-row"><span style="font-size:12px;color:#777">Yardımcı metin</span><small>12 / 400 - en küçük</small></div>
+    </div>
+    <div class="panel">
+      <h3>Bileşenler</h3>
+      <div class="themed">
+        <div class="comp-row">
+          <button class="btn primary">Birincil</button>
+          <button class="btn ghost">İkincil</button>
+          <button class="btn primary" disabled>Pasif</button>
+        </div>
+        <div class="comp-row">
+          <span class="tag">Kampanya</span>
+          <span class="tag ok">Onaylandı</span>
+          <span class="tag warn">Bekliyor</span>
+          <span class="chip on">Seçili</span>
+          <span class="chip">Filtre</span>
+        </div>
+      </div>
+      <p style="font-size:12px;color:#888;margin-top:12px">Köşe: 8 / 16 / 24 px, butonlar hap biçimli. Boşluk: 4 / 8 / 12 / 16 / 24 px. Buton yüksekliği 48 px.</p>
+    </div>
+  </div>
+
+  <h2 class="sec">Mobil ekranlar</h2>
+  <div class="phones">
+
+    <div class="phone-wrap">
+      <div class="phone">
+        <div class="status"><span>09:41</span><b></b><span>5G</span></div>
+        <div class="screen">
+          <div class="row">
+            <div>
+              <div class="h-sub">Merhaba,</div>
+              <div class="h-title">Ayşe</div>
+            </div>
+            <div class="row" style="gap:8px">
+              <div class="dot"><svg class="ic sm"><use href="#i-bell"/></svg></div>
+              <div class="avatar">AY</div>
+            </div>
+          </div>
+          <div class="hero">
+            <div class="lbl">Puan bakiyeniz</div>
+            <div class="pts">1.240<svg class="ic"><use href="#i-star"/></svg></div>
+            <div class="track">
+              <i style="width:73%"></i>
+              <span class="hit" style="left:10%"><em>150</em></span>
+              <span class="hit" style="left:35%"><em>400</em></span>
+              <span style="left:85%"><em>1.500</em></span>
+            </div>
+            <div class="next">Sonraki ödüle <strong>260 puan</strong> kaldı</div>
+          </div>
+          <div class="sec-h"><h4>Kampanyalar</h4><a href="#">Tümü</a></div>
+          <div class="card feature">
+            <div class="img"><svg class="ic"><use href="#i-cup"/></svg></div>
+            <div class="body">
+              <b>İkinci kahve yarı fiyatına</b>
+              <p>Hafta içi 14:00 - 17:00 arası, tüm şubelerde. 3 gün kaldı.</p>
+              <button class="btn ghost sm">Detaylar</button>
+            </div>
+          </div>
+          <div class="sec-h"><h4>Son hareketler</h4><a href="#">Tümü</a></div>
+          <div class="card list">
+            <div><div class="dot"><svg class="ic sm"><use href="#i-qr"/></svg></div><div><b>QR okutma</b><small>Bugün 08:52 - Merkez Şube</small></div><span class="amt plus">+10</span></div>
+            <div><div class="dot"><svg class="ic sm"><use href="#i-gift"/></svg></div><div><b>Latte</b><small>Dün 17:20 - Ödül kullanımı</small></div><span class="amt">-150</span></div>
+            <div><div class="dot"><svg class="ic sm"><use href="#i-wheel"/></svg></div><div><b>Şans çarkı</b><small>Pazartesi 12:05</small></div><span class="amt plus">+25</span></div>
+          </div>
+        </div>
+        <div class="nav">
+          <a class="on" href="#"><svg class="ic"><use href="#i-home"/></svg>Ana sayfa</a>
+          <a href="#"><svg class="ic"><use href="#i-gift"/></svg>Ödüller</a>
+          <a href="#"><svg class="ic"><use href="#i-tag"/></svg>Kampanya</a>
+          <a href="#"><svg class="ic"><use href="#i-user"/></svg>Profil</a>
+        </div>
+      </div>
+      <span>1. Ana sayfa</span>
+    </div>
+
+    <div class="phone-wrap">
+      <div class="phone">
+        <div class="status"><span>09:41</span><b></b><span>5G</span></div>
+        <div class="screen">
+          <div class="row">
+            <div class="h-title">Ödüller</div>
+            <div class="balance"><svg class="ic sm"><use href="#i-star"/></svg>1.240</div>
+          </div>
+          <div class="chips">
+            <span class="chip on">Tümü</span><span class="chip">Sıcak</span><span class="chip">Soğuk</span><span class="chip">Tatlı</span><span class="chip">Atıştırmalık</span>
+          </div>
+          <div class="grid">
+            <div class="card prod"><div class="img"><svg class="ic"><use href="#i-cup"/></svg></div><div class="body"><b>Latte</b><span class="p"><strong>150</strong> puan</span><button class="btn primary sm block">Kullan</button></div></div>
+            <div class="card prod"><div class="img"><svg class="ic"><use href="#i-cup"/></svg></div><div class="body"><b>Americano</b><span class="p"><strong>120</strong> puan</span><button class="btn primary sm block">Kullan</button></div></div>
+            <div class="card prod"><div class="img"><svg class="ic"><use href="#i-cup"/></svg></div><div class="body"><b>San Sebastian</b><span class="p"><strong>400</strong> puan</span><button class="btn primary sm block">Kullan</button></div></div>
+            <div class="card prod locked"><div class="img"><svg class="ic"><use href="#i-cup"/></svg></div><div class="body"><b>Çekirdek 250 g</b><span class="p"><strong>1.500</strong> puan</span><button class="btn sm block" disabled>260 eksik</button></div></div>
+            <div class="card prod"><div class="img"><svg class="ic"><use href="#i-cup"/></svg></div><div class="body"><b>Cold Brew</b><span class="p"><strong>180</strong> puan</span><button class="btn primary sm block">Kullan</button></div></div>
+            <div class="card prod"><div class="img"><svg class="ic"><use href="#i-cup"/></svg></div><div class="body"><b>Kurabiye</b><span class="p"><strong>90</strong> puan</span><button class="btn primary sm block">Kullan</button></div></div>
+          </div>
+        </div>
+        <div class="nav">
+          <a href="#"><svg class="ic"><use href="#i-home"/></svg>Ana sayfa</a>
+          <a class="on" href="#"><svg class="ic"><use href="#i-gift"/></svg>Ödüller</a>
+          <a href="#"><svg class="ic"><use href="#i-tag"/></svg>Kampanya</a>
+          <a href="#"><svg class="ic"><use href="#i-user"/></svg>Profil</a>
+        </div>
+      </div>
+      <span>2. Ödüller</span>
+    </div>
+
+    <div class="phone-wrap">
+      <div class="phone">
+        <div class="status"><span>09:41</span><b></b><span>5G</span></div>
+        <div class="screen">
+          <div class="h-sub">Merhaba,</div>
+          <div class="h-title">Ayşe</div>
+          <div class="hero"><div class="lbl">Puan bakiyeniz</div><div class="pts">1.240<svg class="ic"><use href="#i-star"/></svg></div><div class="track"><i style="width:73%"></i></div></div>
+        </div>
+        <div class="dim"></div>
+        <div class="sheet">
+          <div class="grab"></div>
+          <h4>QR kodunuz</h4>
+          <p>Kasada okutarak puan kazanın</p>
+          <div class="qr" id="qr"></div>
+          <div class="timer"><svg class="ic sm"><use href="#i-clock"/></svg><span id="cd">4:32</span> geçerli</div>
+          <button class="btn ghost block">Kapat</button>
+        </div>
+      </div>
+      <span>3. QR kodu (alt sayfa)</span>
+    </div>
+
+    <div class="phone-wrap">
+      <div class="phone">
+        <div class="status"><span>09:41</span><b></b><span>5G</span></div>
+        <div class="screen">
+          <div class="cap">Yükleniyor</div>
+          <div class="sk" style="height:120px;border-radius:20px"></div>
+          <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:12px">
+            <div class="sk" style="height:56px"></div><div class="sk" style="height:56px"></div><div class="sk" style="height:56px"></div><div class="sk" style="height:56px"></div>
+          </div>
+          <div class="cap">Hata</div>
+          <div class="card state">
+            <div class="ico"><svg class="ic"><use href="#i-alert"/></svg></div>
+            <b>Bilgiler yüklenemedi</b>
+            <p>İnternet bağlantınızı kontrol edip tekrar deneyin.</p>
+            <button class="btn primary sm">Tekrar dene</button>
+          </div>
+          <div class="cap">Boş durum</div>
+          <div class="card state">
+            <div class="ico n"><svg class="ic"><use href="#i-gift"/></svg></div>
+            <b>Henüz hareket yok</b>
+            <p>İlk QR kodunuzu okuttuğunuzda burada görünür.</p>
+            <button class="btn ghost sm">QR kodumu göster</button>
+          </div>
+        </div>
+        <div class="nav">
+          <a class="on" href="#"><svg class="ic"><use href="#i-home"/></svg>Ana sayfa</a>
+          <a href="#"><svg class="ic"><use href="#i-gift"/></svg>Ödüller</a>
+          <a href="#"><svg class="ic"><use href="#i-tag"/></svg>Kampanya</a>
+          <a href="#"><svg class="ic"><use href="#i-user"/></svg>Profil</a>
+        </div>
+      </div>
+      <span>4. Yükleme, hata ve boş durumlar</span>
+    </div>
+
+  </div>
+  <p class="note">Bu sayfa yalnızca bir taslaktır; uygulamanın koduna dokunmaz.</p>
+</div>
+
+<script>
+document.querySelectorAll('.switch button').forEach(function (b) {
+  b.addEventListener('click', function () {
+    document.documentElement.dataset.theme = b.dataset.t;
+    document.querySelectorAll('.switch button').forEach(function (x) { x.classList.toggle('on', x === b); });
+  });
+});
+
+(function buildNav() {
+  var items = [['home', 'Ana Sayfa'], ['tag', 'Kampanya'], ['gift', 'Ödüller'], ['wheel', 'Çark'], ['pin', 'Şubeler']];
+  var active = [0, 2, 0];
+  document.querySelectorAll('.nav').forEach(function (nav, n) {
+    nav.innerHTML = items.map(function (it, i) {
+      return '<a class="' + (i === active[n] ? 'on' : '') + '" href="#"><svg class="ic"><use href="#i-' + it[0] + '"/></svg>' + it[1] + '</a>';
+    }).join('');
+    nav.insertAdjacentHTML('beforebegin', '<button class="scan" aria-label="QR kodumu göster"><svg class="ic"><use href="#i-qr"/></svg></button>');
+  });
+})();
+
+(function drawQr() {
+  var n = 25, seed = 1519, rects = '';
+  function rnd() { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; }
+  function finder(x, y) { return x >= 0 && x < 7 && y >= 0 && y < 7; }
+  function inFinder(x, y) { return finder(x, y) || finder(x - (n - 7), y) || finder(x, y - (n - 7)); }
+  function nearFinder(x, y) { return (x < 8 && y < 8) || (x >= n - 8 && y < 8) || (x < 8 && y >= n - 8); }
+  for (var y = 0; y < n; y++) for (var x = 0; x < n; x++) {
+    var on;
+    if (inFinder(x, y)) {
+      var fx = x >= n - 7 ? x - (n - 7) : x, fy = y >= n - 7 ? y - (n - 7) : y;
+      on = fx === 0 || fx === 6 || fy === 0 || fy === 6 || (fx >= 2 && fx <= 4 && fy >= 2 && fy <= 4);
+    } else if (nearFinder(x, y)) on = false;
+    else on = rnd() > 0.52;
+    if (on) rects += '<rect x="' + x + '" y="' + y + '" width="1.02" height="1.02"/>';
+  }
+  document.getElementById('qr').innerHTML = '<svg viewBox="0 0 ' + n + ' ' + n + '" fill="#111" shape-rendering="crispEdges">' + rects + '</svg>';
+})();
+
+(function countdown() {
+  var left = 272, el = document.getElementById('cd');
+  setInterval(function () {
+    left = left > 0 ? left - 1 : 300;
+    el.textContent = Math.floor(left / 60) + ':' + String(left % 60).padStart(2, '0');
+  }, 1000);
+})();
+</script>
+</body>
+</html>

@@ -3,10 +3,11 @@ import 'package:provider/provider.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import '../services/auth_service.dart';
 import '../services/api_service.dart';
+import '../services/locale_service.dart';
 import '../utils/app_theme.dart';
+import '../widgets/app_bottom_nav.dart';
+import '../widgets/qr_fab.dart';
 import '../utils/app_constants.dart';
-import '../widgets/custom_button.dart';
-import 'branches_screen.dart';
 
 class RedeemScreen extends StatefulWidget {
   const RedeemScreen({super.key});
@@ -56,7 +57,9 @@ class _RedeemScreenState extends State<RedeemScreen> {
       if (mounted) {
         setState(() => _isLoading = false);
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Ürünler yüklenirken hata: $e')),
+          SnackBar(
+              content: Text(LocaleService.translate(
+                  'Ürünler yüklenirken hata: {error}', {'error': '$e'}))),
         );
       }
     }
@@ -66,8 +69,8 @@ class _RedeemScreenState extends State<RedeemScreen> {
     final int productPoints = (product['points'] as num?)?.toInt() ?? 0;
     if (_userPoints < productPoints) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Yetersiz puan!'),
+        SnackBar(
+          content: Text(LocaleService.translate('Yetersiz puan!')),
           backgroundColor: Colors.red,
         ),
       );
@@ -78,21 +81,24 @@ class _RedeemScreenState extends State<RedeemScreen> {
       context: context,
       builder: (context) => AlertDialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: Text('Ürün Talebi'),
+        title: Text(context.t('Ürün Talebi')),
         content: Text(
-          '${product['name']} ürünü için $productPoints puan karşılığında talep oluşturmak istediğinizden emin misiniz?\n\nTalep onaylandığında puanlarınız düşülecektir.',
+          context.t(
+              '{name} ürünü için {points} puan karşılığında talep oluşturmak istediğinizden emin misiniz?\n\n'
+              'Talep onaylandığında puanlarınız düşülecektir.',
+              {'name': '${product['name']}', 'points': '$productPoints'}),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(context).pop(),
-            child: const Text('İptal'),
+            child: Text(context.t('İptal')),
           ),
           ElevatedButton(
             onPressed: () async {
               Navigator.of(context).pop();
               await _processRedemption(product);
             },
-            child: const Text('Talep Oluştur'),
+            child: Text(context.t('Talep Oluştur')),
           ),
         ],
       ),
@@ -126,7 +132,8 @@ class _RedeemScreenState extends State<RedeemScreen> {
         
         // Show success dialog for product request with QR code
         _showProductRequestSuccessDialog(
-          response['message'] ?? 'Ürün talebi başarıyla oluşturuldu!',
+          response['message'] ??
+              LocaleService.translate('Ürün talebi başarıyla oluşturuldu!'),
           product['name'],
           response['qr_code'] ?? '',
           response['confirmation_code'] ?? '',
@@ -137,7 +144,8 @@ class _RedeemScreenState extends State<RedeemScreen> {
       } else if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(response['message'] ?? 'Ürün talebi oluşturulamadı'),
+            content: Text(response['message'] ??
+                LocaleService.translate('Ürün talebi oluşturulamadı')),
             backgroundColor: Colors.red,
           ),
         );
@@ -146,7 +154,8 @@ class _RedeemScreenState extends State<RedeemScreen> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Hata: $e'),
+            content: Text(LocaleService.translate('Hata: {error}',
+                {'error': '$e'})),
             backgroundColor: Colors.red,
           ),
         );
@@ -184,129 +193,6 @@ class _RedeemScreenState extends State<RedeemScreen> {
     }
   }
 
-  String? _dashboardQrCode;
-  bool _isGeneratingDashboardQR = false;
-
-  Future<void> _generateDashboardQR() async {
-    setState(() => _isGeneratingDashboardQR = true);
-    
-    try {
-      final authService = Provider.of<AuthService>(context, listen: false);
-      final apiService = Provider.of<ApiService>(context, listen: false);
-      
-      // Check if user is authenticated
-      if (!authService.isAuthenticated || authService.user == null) {
-        throw Exception('Kullanıcı girişi gerekli');
-      }
-      
-      final userId = authService.user!['id'];
-      if (userId == null) {
-        throw Exception('Kullanıcı bilgisi eksik');
-      }
-      
-      final response = await apiService.post(
-        AppConstants.generateQrEndpoint,
-        data: {
-          'user_id': userId,
-        },
-        headers: authService.getAuthHeaders(),
-      );
-      
-      if (response['success'] == true && mounted) {
-        setState(() {
-          _dashboardQrCode = response['qr_data'];
-        });
-        
-        // Save QR code to customerQR table
-        await _saveQrToDatabase(response['qr_data'], 'dashboard');
-        
-        _showDashboardQRDialog();
-      } else if (mounted) {
-        // Show error message from API response
-        final errorMessage = response['error'] ?? 'QR kod oluşturulamadı';
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(errorMessage),
-            backgroundColor: Colors.red,
-          ),
-        );
-      }
-    } catch (e) {
-      print('QR Code generation error: $e');
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('QR kod oluşturulurken hata: $e'),
-            backgroundColor: Colors.red,
-          ),
-        );
-      }
-    } finally {
-      if (mounted) {
-        setState(() => _isGeneratingDashboardQR = false);
-      }
-    }
-  }
-
-  void _showDashboardQRDialog() {
-    showDialog(
-      context: context,
-      builder: (context) => Dialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        child: Container(
-          padding: const EdgeInsets.all(24),
-          decoration: AppTheme.cardDecoration,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                'QR Kodunuz',
-                style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                  color: Colors.black87,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-              
-              const SizedBox(height: 20),
-              
-              if (_dashboardQrCode != null)
-                Container(
-                  padding: const EdgeInsets.all(16),
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: AppTheme.cardBorder),
-                  ),
-                  child: QrImageView(
-                    data: _dashboardQrCode!,
-                    version: QrVersions.auto,
-                    size: 200.0,
-                    backgroundColor: Colors.white,
-                  ),
-                ),
-              
-              const SizedBox(height: 20),
-              
-              Text(
-                'Bu QR kodu şubede okutarak puan kazanabilirsiniz.',
-                textAlign: TextAlign.center,
-                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                  color: Colors.black87,
-                ),
-              ),
-              
-              const SizedBox(height: 20),
-              
-              CustomButton(
-                text: 'Kapat',
-                onPressed: () => Navigator.of(context).pop(),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
 
   void _showProductRequestSuccessDialog(String message, String productName, String qrCode, String confirmationCode) {
     showDialog(
@@ -342,7 +228,7 @@ class _RedeemScreenState extends State<RedeemScreen> {
               const SizedBox(height: 16),
               
               Text(
-                'Ürün Talebi Oluşturuldu!',
+                context.t('Ürün Talebi Oluşturuldu!'),
                 style: Theme.of(context).textTheme.titleLarge?.copyWith(
                   color: Colors.black87,
                   fontWeight: FontWeight.bold,
@@ -353,7 +239,9 @@ class _RedeemScreenState extends State<RedeemScreen> {
               const SizedBox(height: 8),
               
               Text(
-                '$productName için talebiniz oluşturuldu. Şubede bu QR kodu göstererek ürününüzü alabilirsiniz.',
+                context.t(
+                    '{name} için talebiniz oluşturuldu. Şubede bu QR kodu göstererek ürününüzü alabilirsiniz.',
+                    {'name': productName}),
                 style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                   color: Colors.black87,
                 ),
@@ -374,7 +262,7 @@ class _RedeemScreenState extends State<RedeemScreen> {
                   child: Column(
                     children: [
                       Text(
-                        'QR Kod',
+                        context.t('QR Kod'),
                         style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                           color: Colors.black87,
                           fontWeight: FontWeight.w600,
@@ -397,18 +285,7 @@ class _RedeemScreenState extends State<RedeemScreen> {
                       ),
                       const SizedBox(height: 8),
                       Text(
-                        qrCode,
-                        style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                          color: Colors.black,
-                          fontWeight: FontWeight.bold,
-                          letterSpacing: 2,
-                          fontFamily: 'monospace',
-                        ),
-                        textAlign: TextAlign.center,
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        'Bu QR kodu veya 6 haneli kodu şubede gösterin',
+                        context.t('Bu QR kodu veya 6 haneli kodu şubede gösterin'),
                         style: Theme.of(context).textTheme.bodySmall?.copyWith(
                           color: Colors.black54,
                         ),
@@ -432,7 +309,7 @@ class _RedeemScreenState extends State<RedeemScreen> {
                   child: Column(
                     children: [
                       Text(
-                        'Onay Kodu',
+                        context.t('Onay Kodu'),
                         style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                           color: const Color.fromARGB(255, 116, 160, 110),
                           fontWeight: FontWeight.w600,
@@ -466,7 +343,7 @@ class _RedeemScreenState extends State<RedeemScreen> {
                           borderRadius: BorderRadius.circular(8),
                         ),
                       ),
-                      child: const Text('Tamam'),
+                      child: Text(context.t('Tamam')),
                     ),
                   ),
                 ],
@@ -507,7 +384,7 @@ class _RedeemScreenState extends State<RedeemScreen> {
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        'Puan Kullan',
+                        context.t('Puan Kullan'),
                         style: Theme.of(context).textTheme.headlineMedium,
                       ),
                     ),
@@ -518,7 +395,7 @@ class _RedeemScreenState extends State<RedeemScreen> {
                         borderRadius: BorderRadius.circular(20),
                       ),
                       child: Text(
-                        '$_userPoints Puan',
+                        context.t('{points} Puan', {'points': '$_userPoints'}),
                         style: const TextStyle(
                           color: Color.fromARGB(175, 123, 185, 147),
                           fontWeight: FontWeight.bold,
@@ -548,7 +425,7 @@ class _RedeemScreenState extends State<RedeemScreen> {
                     itemCount: _categories.length + 1,
                     itemBuilder: (context, index) {
                       if (index == 0) {
-                        return _buildCategoryChip('Tümü', null);
+                        return _buildCategoryChip(context.t('Tümü'), null);
                       }
                       final category = _categories[index - 1];
                       return _buildCategoryChip(category['name'], category['id'].toString());
@@ -576,7 +453,7 @@ class _RedeemScreenState extends State<RedeemScreen> {
                                     ),
                                     const SizedBox(height: 16),
                                     Text(
-                                      'Ürün bulunmuyor',
+                                      context.t('Ürün bulunmuyor'),
                                       style: Theme.of(context).textTheme.titleLarge?.copyWith(
                                         color: Colors.black54,
                                       ),
@@ -585,7 +462,7 @@ class _RedeemScreenState extends State<RedeemScreen> {
                                 ),
                               )
                             : GridView.builder(
-                                padding: const EdgeInsets.all(16),
+                                padding: const EdgeInsets.fromLTRB(16, 16, 16, 96),
                                 gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
                                   crossAxisCount: 2,
                                   childAspectRatio: 0.85,
@@ -604,7 +481,8 @@ class _RedeemScreenState extends State<RedeemScreen> {
           ),
         ),
       ),
-      bottomNavigationBar: _buildBottomNavigationBar(),
+      floatingActionButton: const QrFab(),
+      bottomNavigationBar: const AppBottomNav(currentIndex: AppBottomNav.redeem),
     );
   }
 
@@ -712,7 +590,7 @@ class _RedeemScreenState extends State<RedeemScreen> {
                           borderRadius: BorderRadius.circular(12),
                         ),
                         child: Text(
-                          '$productPoints Puan',
+                          context.t('{points} Puan', {'points': '$productPoints'}),
                           style: const TextStyle(
                             color: Colors.white,
                             fontSize: 12,
@@ -755,18 +633,18 @@ class _RedeemScreenState extends State<RedeemScreen> {
         color: const Color.fromARGB(255, 130, 175, 126).withOpacity(0.1),
         borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
       ),
-      child: const Center(
+      child: Center(
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(
+            const Icon(
               Icons.redeem,
               size: 40,
               color: Color.fromARGB(255, 127, 168, 130),
             ),
-            SizedBox(height: 8),
+            const SizedBox(height: 8),
             Text(
-              'Ürün Resmi',
+              context.t('Ürün Resmi'),
               style: TextStyle(
                 color: Color.fromARGB(255, 129, 165, 120),
                 fontSize: 12,
@@ -774,75 +652,6 @@ class _RedeemScreenState extends State<RedeemScreen> {
             ),
           ],
         ),
-      ),
-    );
-  }
-
-  Widget _buildBottomNavigationBar() {
-    return Container(
-      decoration: BoxDecoration(
-        color: AppTheme.cardBg,
-        border: Border(top: BorderSide(color: AppTheme.cardBorder)),
-      ),
-      child: BottomNavigationBar(
-        type: BottomNavigationBarType.fixed,
-        backgroundColor: Colors.transparent,
-        elevation: 0,
-        selectedItemColor: AppTheme.primaryColor,
-        unselectedItemColor: Colors.black54,
-        currentIndex: 3,
-        onTap: (index) {
-          switch (index) {
-            case 0:
-              Navigator.of(context).pushReplacementNamed('/dashboard');
-              break;
-            case 1:
-              Navigator.of(context).pushReplacementNamed('/campaigns');
-              break;
-            case 2:
-              _generateDashboardQR();
-              break;
-            case 3:
-              // Already on redeem
-              break;
-            case 4:
-              Navigator.of(context).pushNamed('/wheel');
-              break;
-            case 5:
-              Navigator.of(context).push(
-                MaterialPageRoute(
-                  builder: (context) => const BranchesScreen(),
-                ),
-              );
-              break;
-          }
-        },
-        items: const [
-          BottomNavigationBarItem(
-            icon: Icon(Icons.home),
-            label: 'Ana Sayfa',
-          ),
-          BottomNavigationBarItem(
-            icon: Icon(Icons.campaign),
-            label: 'Kampanyalar',
-          ),
-          BottomNavigationBarItem(
-            icon: Icon(Icons.qr_code),
-            label: 'QR Oluştur',
-          ),
-          BottomNavigationBarItem(
-            icon: Icon(Icons.redeem),
-            label: 'Puan Kullan',
-          ),
-          BottomNavigationBarItem(
-            icon: Icon(Icons.casino),
-            label: 'Şans Çarkı',
-          ),
-          BottomNavigationBarItem(
-            icon: Icon(Icons.store),
-            label: 'Şubelerimiz',
-          ),
-        ],
       ),
     );
   }

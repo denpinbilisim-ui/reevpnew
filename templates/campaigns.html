@@ -31,6 +31,13 @@
                                     <div class="card-body d-flex flex-column">
                                         <h5 class="card-title text-primary">{{ campaign.title }}</h5>
                                         <p class="card-text">{{ campaign.description }}</p>
+                                        {% if campaign.min_purchase_amount %}
+                                        <p class="card-text">
+                                            <small class="text-muted">
+                                                <i class="fas fa-shopping-basket"></i> {{ '%g'|format(campaign.min_purchase_amount) }} TL ve üzeri alışverişlerde geçerlidir
+                                            </small>
+                                        </p>
+                                        {% endif %}
                                         
                                       
                                         <div class="mt-auto">
@@ -255,7 +262,8 @@ function showProductSelectionModal(button) {
     
     campaignProducts.forEach((product, index) => {
         const productId = product.source === 'existing_product' ? product.id : `manual_${product.id}`;
-        const discountBadge = product.discount > 0 ? 
+        const isFree = product.discount_type === 'free';
+        const discountBadge = isFree ? `<span class="badge bg-danger ms-1">Ücretsiz</span>` : product.discount > 0 ? 
             (product.discount_type === 'percentage' ? 
                 `<span class="badge bg-danger ms-1">-%${product.discount}%</span>` :
                 `<span class="badge bg-danger ms-1">-${product.discount}p</span>`) : '';
@@ -278,7 +286,7 @@ function showProductSelectionModal(button) {
                                 <h6 class="mb-1">${product.name}</h6>
                                 <small class="text-muted">${product.category}</small>
                                 <div class="mt-1">
-                                    ${product.discount > 0 ? 
+                                    ${isFree || product.discount > 0 ? 
                                         `<small class="text-decoration-line-through text-muted">${product.original_points}p</small>
                                          <strong class="text-success ms-1">${product.discounted_points}p</strong>
                                          ${discountBadge}` :

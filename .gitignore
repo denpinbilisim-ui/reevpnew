@@ -79,7 +79,6 @@ app.*.map.json
 **/ios/firebase_app_id_file.json
 
 # Web related
-lib/generated_plugin_registrant.dart
 
 # Coverage
 coverage/
@@ -108,3 +107,12 @@ __pycache__/
 
 # IDE
 .idea/
+
+_tmp_*.py
+
+# Android build artifacts
+/android/build/
+/android/app/build/
+
+# DB backups
+*.bak

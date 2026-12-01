@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:provider/provider.dart';
 import '../services/auth_service.dart';
+import '../services/locale_service.dart';
 import '../utils/app_constants.dart';
 import '../widgets/custom_text_field.dart';
 import '../widgets/custom_button.dart';
@@ -28,11 +29,15 @@ class _LoginScreenState extends State<LoginScreen> {
   bool _obscurePassword = true;
   bool _rememberMe = false;
   String? _loginLogoUrl;
+  String? _loginBgType;
+  String? _loginBgUrl;
+  bool _networkVideoFailed = false;
 
   @override
   void initState() {
     super.initState();
     _loadLoginLogo();
+    _loadLoginBackground();
     _loadRememberedCredentials();
   }
 
@@ -78,6 +83,51 @@ class _LoginScreenState extends State<LoginScreen> {
     }
   }
 
+  Future<void> _loadLoginBackground() async {
+    try {
+      final response = await http.get(
+        Uri.parse('${AppConstants.baseUrl}${AppConstants.loginBackgroundEndpoint}'),
+      );
+
+      if (response.statusCode == 200) {
+        final data = json.decode(response.body);
+        if (data['success'] == true && mounted) {
+          setState(() {
+            _loginBgType = data['type'];
+            _loginBgUrl = data['url'];
+          });
+        }
+      }
+    } catch (e) {
+      print('Login arka planı yüklenirken hata: $e');
+    }
+  }
+
+  Widget _buildBackground(Widget child) {
+    if (_loginBgUrl != null &&
+        _loginBgType == 'video' &&
+        !_networkVideoFailed) {
+      return VideoBackground(
+        networkUrl: _loginBgUrl,
+        fallback: const _GradientFallback(),
+        onFailed: () {
+          if (mounted) setState(() => _networkVideoFailed = true);
+        },
+        child: child,
+      );
+    }
+    if (_loginBgUrl != null && _loginBgType == 'image') {
+      return _ImageBackground(url: _loginBgUrl!, child: child);
+    }
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        const Positioned.fill(child: _GradientFallback()),
+        child,
+      ],
+    );
+  }
+
   Future<void> _login() async {
     if (!_formKey.currentState!.validate()) return;
 
@@ -102,11 +152,12 @@ class _LoginScreenState extends State<LoginScreen> {
           await prefs.remove(AppConstants.savedPasswordKey);
         }
 
-        Navigator.of(context).pushReplacementNamed('/dashboard');
+        Navigator.of(context).pushReplacementNamed('/splash');
       } else if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Giriş başarısız. E-posta ve şifrenizi kontrol edin.'),
+          SnackBar(
+            content: Text(LocaleService.translate(
+                'Giriş başarısız. E-posta ve şifrenizi kontrol edin.')),
             backgroundColor: Colors.red,
           ),
         );
@@ -115,7 +166,8 @@ class _LoginScreenState extends State<LoginScreen> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Hata: $e'),
+            content: Text(LocaleService.translate('Hata: {error}',
+                {'error': '$e'})),
             backgroundColor: Colors.red,
           ),
         );
@@ -130,18 +182,8 @@ class _LoginScreenState extends State<LoginScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      body: VideoBackground(
-        assetPath: 'assets/videos/login_bg.mp4',
-        fallback: const DecoratedBox(
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: [Color(0xFF0A0A0A), Color(0xFF2B2B2B)],
-            ),
-          ),
-        ),
-        child: SafeArea(
+      body: _buildBackground(
+        SafeArea(
           child: SingleChildScrollView(
             padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
             child: TweenAnimationBuilder<double>(
@@ -231,7 +273,7 @@ class _LoginScreenState extends State<LoginScreen> {
                         const SizedBox(height: 24),
 
                         Text(
-                          'Hoş Geldiniz',
+                          context.t('Hoş Geldiniz'),
                           style: Theme.of(context).textTheme.headlineMedium?.copyWith(
                                 fontWeight: FontWeight.w700,
                                 letterSpacing: 0.2,
@@ -241,7 +283,7 @@ class _LoginScreenState extends State<LoginScreen> {
                         const SizedBox(height: 6),
 
                         Text(
-                          'Hesabınıza giriş yaparak devam edin',
+                          context.t('Hesabınıza giriş yaparak devam edin'),
                           textAlign: TextAlign.center,
                           style: Theme.of(context).textTheme.bodyLarge?.copyWith(
                                 color: Colors.white.withOpacity(0.85),
@@ -262,7 +304,7 @@ class _LoginScreenState extends State<LoginScreen> {
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
                           Text(
-                            'Giriş Yap',
+                            context.t('Giriş Yap'),
                             style: Theme.of(context).textTheme.titleLarge?.copyWith(
                                   color: Colors.black,
                                   fontWeight: FontWeight.w700,
@@ -273,15 +315,15 @@ class _LoginScreenState extends State<LoginScreen> {
 
                           CustomTextField(
                             controller: _emailController,
-                            label: 'E-posta',
+                            label: context.t('E-posta'),
                             prefixIcon: Icons.email_outlined,
                             keyboardType: TextInputType.emailAddress,
                             validator: (value) {
                               if (value == null || value.isEmpty) {
-                                return 'E-posta adresi gerekli';
+                                return LocaleService.translate('E-posta adresi gerekli');
                               }
                               if (!RegExp(r'^[\w-\.]+@([\w-]+\.)+[\w-]{2,4}$').hasMatch(value)) {
-                                return 'Geçerli bir e-posta adresi girin';
+                                return LocaleService.translate('Geçerli bir e-posta adresi girin');
                               }
                               return null;
                             },
@@ -291,7 +333,7 @@ class _LoginScreenState extends State<LoginScreen> {
 
                           CustomTextField(
                             controller: _passwordController,
-                            label: 'Şifre',
+                            label: context.t('Şifre'),
                             prefixIcon: Icons.lock_outline,
                             obscureText: _obscurePassword,
                             suffixIcon: IconButton(
@@ -305,7 +347,7 @@ class _LoginScreenState extends State<LoginScreen> {
                             ),
                             validator: (value) {
                               if (value == null || value.isEmpty) {
-                                return 'Şifre gerekli';
+                                return LocaleService.translate('Şifre gerekli');
                               }
                               return null;
                             },
@@ -337,9 +379,9 @@ class _LoginScreenState extends State<LoginScreen> {
                                       ),
                                     ),
                                     const SizedBox(width: 6),
-                                    const Text(
-                                      'Beni Hatırla',
-                                      style: TextStyle(
+                                    Text(
+                                      context.t('Beni Hatırla'),
+                                      style: const TextStyle(
                                         color: Colors.black87,
                                         fontWeight: FontWeight.w600,
                                         fontSize: 13,
@@ -355,9 +397,9 @@ class _LoginScreenState extends State<LoginScreen> {
                                   minimumSize: Size.zero,
                                   tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                                 ),
-                                child: const Text(
-                                  'Şifremi Unuttum',
-                                  style: TextStyle(
+                                child: Text(
+                                  context.t('Şifremi Unuttum'),
+                                  style: const TextStyle(
                                     color: Colors.black87,
                                     fontWeight: FontWeight.w600,
                                     fontSize: 13,
@@ -370,7 +412,7 @@ class _LoginScreenState extends State<LoginScreen> {
                           const SizedBox(height: 12),
 
                           CustomButton(
-                            text: 'Giriş Yap',
+                            text: context.t('Giriş Yap'),
                             icon: Icons.login_rounded,
                             onPressed: _isLoading ? null : _login,
                             isLoading: _isLoading,
@@ -385,7 +427,7 @@ class _LoginScreenState extends State<LoginScreen> {
                               Padding(
                                 padding: const EdgeInsets.symmetric(horizontal: 12),
                                 child: Text(
-                                  'veya',
+                                  context.t('veya'),
                                   style: TextStyle(color: Colors.black.withOpacity(0.4), fontSize: 12),
                                 ),
                               ),
@@ -401,12 +443,12 @@ class _LoginScreenState extends State<LoginScreen> {
                               onPressed: () => Navigator.of(context).pushNamed('/register'),
                               child: RichText(
                                 text: TextSpan(
-                                  text: 'Hesabınız yok mu? ',
+                                  text: context.t('Hesabınız yok mu? '),
                                   style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: Colors.black87),
-                                  children: const [
+                                  children: [
                                     TextSpan(
-                                      text: 'Kayıt Olun',
-                                      style: TextStyle(
+                                      text: context.t('Kayıt Olun'),
+                                      style: const TextStyle(
                                         color: Colors.black,
                                         fontWeight: FontWeight.w700,
                                       ),
@@ -428,6 +470,58 @@ class _LoginScreenState extends State<LoginScreen> {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// Arka plan yüklenirken/hata durumunda gösterilen koyu degrade.
+class _GradientFallback extends StatelessWidget {
+  const _GradientFallback();
+
+  @override
+  Widget build(BuildContext context) {
+    return const DecoratedBox(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color(0xFF0A0A0A), Color(0xFF2B2B2B)],
+        ),
+      ),
+    );
+  }
+}
+
+/// Admin panelden gelen resim arka planı (koyu overlay ile).
+class _ImageBackground extends StatelessWidget {
+  final String url;
+  final Widget child;
+
+  const _ImageBackground({required this.url, required this.child});
+
+  @override
+  Widget build(BuildContext context) {
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        Positioned.fill(
+          child: Image.network(
+            url,
+            fit: BoxFit.cover,
+            loadingBuilder: (context, image, loadingProgress) {
+              if (loadingProgress == null) return image;
+              return const _GradientFallback();
+            },
+            errorBuilder: (context, error, stackTrace) {
+              return const _GradientFallback();
+            },
+          ),
+        ),
+        const Positioned.fill(
+          child: ColoredBox(color: Color(0x99000000)),
+        ),
+        child,
+      ],
     );
   }
 }

@@ -1,8 +1,14 @@
+import 'dart:io' show Platform;
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../services/auth_service.dart';
 import '../services/api_service.dart';
+import '../services/locale_service.dart';
 import '../utils/app_theme.dart';
+import '../widgets/app_bottom_nav.dart';
+import '../widgets/qr_fab.dart';
 
 class BranchesScreen extends StatefulWidget {
   const BranchesScreen({super.key});
@@ -41,7 +47,9 @@ class _BranchesScreenState extends State<BranchesScreen> {
       if (mounted) {
         setState(() => _isLoading = false);
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Şubeler yüklenirken hata: $e')),
+          SnackBar(
+              content: Text(LocaleService.translate('Şubeler yüklenirken hata: {error}',
+                  {'error': '$e'}))),
         );
       }
     }
@@ -67,7 +75,7 @@ class _BranchesScreenState extends State<BranchesScreen> {
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        'Şubelerimiz',
+                        context.t('Şubelerimiz'),
                         style: Theme.of(context).textTheme.headlineMedium,
                       ),
                     ),
@@ -93,7 +101,7 @@ class _BranchesScreenState extends State<BranchesScreen> {
                                     ),
                                     const SizedBox(height: 16),
                                     Text(
-                                      'Şube bilgisi bulunamadı',
+                                      context.t('Şube bilgisi bulunamadı'),
                                       style: Theme.of(context).textTheme.titleLarge?.copyWith(
                                         color: Colors.black.withOpacity(0.5),
                                       ),
@@ -102,7 +110,7 @@ class _BranchesScreenState extends State<BranchesScreen> {
                                 ),
                               )
                             : ListView.builder(
-                                padding: const EdgeInsets.all(16),
+                                padding: const EdgeInsets.fromLTRB(16, 16, 16, 96),
                                 itemCount: _branches.length,
                                 itemBuilder: (context, index) {
                                   final branch = _branches[index];
@@ -115,7 +123,8 @@ class _BranchesScreenState extends State<BranchesScreen> {
           ),
         ),
       ),
-      bottomNavigationBar: _buildBottomNavigationBar(),
+      floatingActionButton: const QrFab(),
+      bottomNavigationBar: const AppBottomNav(currentIndex: AppBottomNav.branches),
     );
   }
 
@@ -178,7 +187,7 @@ class _BranchesScreenState extends State<BranchesScreen> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        branch['name'] ?? 'Şube Adı',
+                        branch['name'] ?? context.t('Şube Adı'),
                         style: Theme.of(context).textTheme.titleLarge?.copyWith(
                           color: Colors.black87,
                           fontWeight: FontWeight.bold,
@@ -214,7 +223,7 @@ class _BranchesScreenState extends State<BranchesScreen> {
                     borderRadius: BorderRadius.circular(12),
                   ),
                   child: Text(
-                    (branch['is_active'] == true) ? 'Açık' : 'Kapalı',
+                    context.t((branch['is_active'] == true) ? 'Açık' : 'Kapalı'),
                     style: const TextStyle(
                       color: Colors.white,
                       fontSize: 12,
@@ -273,38 +282,20 @@ class _BranchesScreenState extends State<BranchesScreen> {
             const SizedBox(height: 12),
             
             // Action Buttons
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: () {
-                      // Harita uygulamasında aç
-                      _openInMaps(branch['address'] ?? '');
-                    },
-                    icon: const Icon(Icons.directions, size: 16),
-                    label: const Text('Yol Tarifi'),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: AppTheme.primaryColor,
-                      side: BorderSide(color: AppTheme.primaryColor),
-                    ),
-                  ),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                onPressed: () {
+                  // Harita uygulamasında aç
+                  _openInMaps(branch['address'] ?? '');
+                },
+                icon: const Icon(Icons.directions, size: 16),
+                label: Text(context.t('Yol Tarifi')),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: AppTheme.primaryColor,
+                  side: BorderSide(color: AppTheme.primaryColor),
                 ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: ElevatedButton.icon(
-                    onPressed: () {
-                      // Telefon uygulamasında aç
-                      _callBranch(branch['phone'] ?? '');
-                    },
-                    icon: const Icon(Icons.call, size: 16),
-                    label: const Text('Ara'),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: AppTheme.primaryColor,
-                      foregroundColor: Colors.white,
-                    ),
-                  ),
-                ),
-              ],
+              ),
             ),
           ],
         ),
@@ -312,90 +303,33 @@ class _BranchesScreenState extends State<BranchesScreen> {
     );
   }
 
-  void _openInMaps(String address) {
-    // TODO: Harita uygulamasında açma işlemi
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('Yol tarifi: $address')),
-    );
-  }
-
-  void _callBranch(String phone) {
-    // TODO: Telefon arama işlemi
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('Aranıyor: $phone')),
-    );
-  }
-
-  Widget _buildBottomNavigationBar() {
-    return Container(
-      decoration: BoxDecoration(
-        color: Colors.white,
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withOpacity(0.1),
-            blurRadius: 10,
-            offset: const Offset(0, -5),
-          ),
-        ],
-      ),
-      child: SafeArea(
-        child: BottomNavigationBar(
-          type: BottomNavigationBarType.fixed,
-          backgroundColor: Colors.white,
-          selectedItemColor: AppTheme.primaryColor,
-          unselectedItemColor: Colors.grey,
-          currentIndex: 5, // Şubelerimiz sekmesi aktif
-          onTap: (index) {
-            switch (index) {
-              case 0:
-                Navigator.of(context).pushReplacementNamed('/dashboard');
-                break;
-              case 1:
-                Navigator.of(context).pushReplacementNamed('/campaigns');
-                break;
-              case 2:
-                // QR oluşturma işlemi - dashboard'a git
-                Navigator.of(context).pushReplacementNamed('/dashboard');
-                break;
-              case 3:
-                Navigator.of(context).pushReplacementNamed('/redeem');
-                break;
-              case 4:
-                Navigator.of(context).pushNamed('/wheel');
-                break;
-              case 5:
-                // Zaten şubeler sayfasındayız, hiçbir şey yapma
-                break;
-            }
-          },
-          items: const [
-            BottomNavigationBarItem(
-              icon: Icon(Icons.home_rounded),
-              label: 'Ana Sayfa',
-            ),
-            BottomNavigationBarItem(
-              icon: Icon(Icons.campaign_rounded),
-              label: 'Kampanyalar',
-            ),
-            BottomNavigationBarItem(
-              icon: Icon(Icons.qr_code_scanner_rounded),
-              label: 'QR Oluştur',
-            ),
-            BottomNavigationBarItem(
-              icon: Icon(Icons.redeem_rounded),
-              label: 'Puan Kullan',
-            ),
-            BottomNavigationBarItem(
-              icon: Icon(Icons.casino_rounded),
-              label: 'Şans Çarkı',
-            ),
-            BottomNavigationBarItem(
-              icon: Icon(Icons.store_rounded),
-              label: 'Şubelerimiz',
-            ),
-         ],
-        ),
-      ),
-    );
+  Future<void> _openInMaps(String address) async {
+    final query = address.trim();
+    if (query.isEmpty) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(context.t('Adres bilgisi bulunamadı'))),
+        );
+      }
+      return;
+    }
+    final encoded = Uri.encodeComponent(query);
+    final uri = Platform.isIOS
+        ? Uri.parse('https://maps.apple.com/?daddr=$encoded&dirflg=d')
+        : Uri.parse('https://www.google.com/maps/dir/?api=1&destination=$encoded');
+    try {
+      final launched = await launchUrl(uri, mode: LaunchMode.externalApplication);
+      if (!launched && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(context.t('Harita açılamadı'))),
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(context.t('Harita açılamadı'))),
+        );
+      }
+    }
   }
 }

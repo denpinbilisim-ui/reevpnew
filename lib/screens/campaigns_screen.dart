@@ -1,12 +1,15 @@
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import '../services/auth_service.dart';
 import '../services/api_service.dart';
+import '../services/locale_service.dart';
 import '../utils/app_theme.dart';
+import '../widgets/app_bottom_nav.dart';
+import '../widgets/qr_fab.dart';
 import '../utils/app_constants.dart';
 import '../widgets/custom_button.dart';
-import 'branches_screen.dart';
 
 class CampaignsScreen extends StatefulWidget {
   const CampaignsScreen({super.key});
@@ -47,20 +50,15 @@ class _CampaignsScreenState extends State<CampaignsScreen> {
       if (mounted) {
         setState(() => _isLoading = false);
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Kampanyalar yüklenirken hata: $e')),
+          SnackBar(
+              content: Text(LocaleService.translate(
+                  'Kampanyalar yüklenirken hata: {error}', {'error': '$e'}))),
         );
       }
     }
   }
 
   Future<void> _generateCampaignQR(int campaignId, List<dynamic> products) async {
-    if (products.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Lütfen en az bir ürün seçin')),
-      );
-      return;
-    }
-
     setState(() => _isGeneratingQR = true);
     
     try {
@@ -77,20 +75,21 @@ class _CampaignsScreenState extends State<CampaignsScreen> {
         headers: authService.getAuthHeaders(),
       );
       
-      if (response['success'] == true && mounted) {
+      final qrCode = (response['qr_data'] ?? response['qr_code'])?.toString();
+      if (response['success'] == true && qrCode != null && mounted) {
         setState(() {
-          _selectedCampaignQR = response['qr_code'];
+          _selectedCampaignQR = qrCode;
         });
         
         // Save QR code to customerQR table
-        await _saveQrToDatabase(response['qr_code'], 'campaign', campaignId: campaignId.toString());
+        await _saveQrToDatabase(qrCode, 'campaign', campaignId: campaignId.toString());
         
         _showQRDialog();
       }
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('QR kod oluşturulurken hata: $e')),
+          SnackBar(content: Text(e.toString().replaceAll(RegExp(r'(Exception|Network error): '), ''))),
         );
       }
     } finally {
@@ -130,67 +129,6 @@ class _CampaignsScreenState extends State<CampaignsScreen> {
     }
   }
 
-  Future<void> _generateDashboardQR() async {
-    setState(() => _isGeneratingQR = true);
-    
-    try {
-      final authService = Provider.of<AuthService>(context, listen: false);
-      final apiService = Provider.of<ApiService>(context, listen: false);
-      
-      // Check if user is authenticated
-      if (!authService.isAuthenticated || authService.user == null) {
-        throw Exception('Kullanıcı girişi gerekli');
-      }
-      
-      final userId = authService.user!['id'];
-      if (userId == null) {
-        throw Exception('Kullanıcı bilgisi eksik');
-      }
-      
-      final response = await apiService.post(
-        AppConstants.generateQrEndpoint,
-        data: {
-          'user_id': userId,
-        },
-        headers: authService.getAuthHeaders(),
-      );
-      
-      if (response['success'] == true && mounted) {
-        setState(() {
-          _selectedCampaignQR = response['qr_data'];
-        });
-        
-        // Save QR code to customerQR table
-        await _saveQrToDatabase(response['qr_data'], 'dashboard');
-        
-        _showQRDialog();
-      } else if (mounted) {
-        // Show error message from API response
-        final errorMessage = response['error'] ?? 'QR kod oluşturulamadı';
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(errorMessage),
-            backgroundColor: Colors.red,
-          ),
-        );
-      }
-    } catch (e) {
-      print('QR Code generation error: $e');
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('QR kod oluşturulurken hata: $e'),
-            backgroundColor: Colors.red,
-          ),
-        );
-      }
-    } finally {
-      if (mounted) {
-        setState(() => _isGeneratingQR = false);
-      }
-    }
-  }
-
   void _showQRDialog() {
     showDialog(
       context: context,
@@ -203,9 +141,9 @@ class _CampaignsScreenState extends State<CampaignsScreen> {
             mainAxisSize: MainAxisSize.min,
             children: [
               Text(
-                _selectedCampaignQR != null && _selectedCampaignQR!.startsWith('CUSTOMER') 
-                    ? 'QR Kodunuz' 
-                    : 'Kampanya QR Kodunuz',
+                _selectedCampaignQR != null && _selectedCampaignQR!.startsWith('CUSTOMER')
+                    ? context.t('QR Kodunuz')
+                    : context.t('Kampanya QR Kodunuz'),
                 style: Theme.of(context).textTheme.titleLarge?.copyWith(
                   color: Colors.black87,
                   fontWeight: FontWeight.bold,
@@ -234,8 +172,8 @@ class _CampaignsScreenState extends State<CampaignsScreen> {
               
               Text(
                 _selectedCampaignQR != null && _selectedCampaignQR!.startsWith('CUSTOMER')
-                    ? 'Bu QR kodu şubede okutarak puan kazanabilirsiniz.'
-                    : 'Bu QR kodu şubede okutarak kampanya indiriminden yararlanabilirsiniz.',
+                    ? context.t('Bu QR kodu şubede okutarak puan kazanabilirsiniz.')
+                    : context.t('Bu QR kodu şubede okutarak kampanyadan yararlanabilirsiniz.'),
                 textAlign: TextAlign.center,
                 style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                   color: Colors.black87,
@@ -245,7 +183,7 @@ class _CampaignsScreenState extends State<CampaignsScreen> {
               const SizedBox(height: 20),
               
               CustomButton(
-                text: 'Kapat',
+                text: context.t('Kapat'),
                 onPressed: () => Navigator.of(context).pop(),
               ),
             ],
@@ -256,6 +194,11 @@ class _CampaignsScreenState extends State<CampaignsScreen> {
   }
 
   void _showProductSelectionDialog(Map<String, dynamic> campaign) {
+    final campaignProducts = campaign['products'] as List<dynamic>? ?? [];
+    if (campaignProducts.length <= 1) {
+      _generateCampaignQR(campaign['id'], campaignProducts);
+      return;
+    }
     List<dynamic> selectedProducts = [];
     
     showDialog(
@@ -271,7 +214,7 @@ class _CampaignsScreenState extends State<CampaignsScreen> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
-                  'Ürün Seçin',
+                  context.t('Ürün Seçin'),
                   style: Theme.of(context).textTheme.titleLarge?.copyWith(
                     color: Colors.black87,
                     fontWeight: FontWeight.bold,
@@ -296,7 +239,14 @@ class _CampaignsScreenState extends State<CampaignsScreen> {
                           ),
                         ),
                         subtitle: Text(
-                          '${(product['points'] as num?)?.toInt() ?? 0} puan - %${(product['discount'] as num?)?.toInt() ?? 0} indirim',
+                          product['discount_type'] == 'free'
+                              ? context.t('Ücretsiz')
+                              : context.t('{points} puan - {discount}', {
+                                  'points': '${(product['points'] as num?)?.toInt() ?? 0}',
+                                  'discount': product['discount_text'] ??
+                                      context.t('%{percent} indirim',
+                                          {'percent': '${(product['discount'] as num?)?.toInt() ?? 0}'}),
+                                }),
                           style: Theme.of(context).textTheme.bodySmall?.copyWith(
                             color: Colors.black54,
                           ),
@@ -306,7 +256,9 @@ class _CampaignsScreenState extends State<CampaignsScreen> {
                         onChanged: (value) {
                           setDialogState(() {
                             if (value == true) {
-                              selectedProducts.add(product);
+                              selectedProducts
+                                ..clear()
+                                ..add(product);
                             } else {
                               selectedProducts.removeWhere((p) => p['id'] == product['id']);
                             }
@@ -324,13 +276,13 @@ class _CampaignsScreenState extends State<CampaignsScreen> {
                     Expanded(
                       child: TextButton(
                         onPressed: () => Navigator.of(context).pop(),
-                        child: const Text('İptal'),
+                        child: Text(context.t('İptal')),
                       ),
                     ),
                     const SizedBox(width: 12),
                     Expanded(
                       child: CustomButton(
-                        text: 'QR Oluştur',
+                        text: context.t('QR Oluştur'),
                         onPressed: selectedProducts.isEmpty ? null : () {
                           Navigator.of(context).pop();
                           _generateCampaignQR(campaign['id'], selectedProducts);
@@ -377,14 +329,14 @@ class _CampaignsScreenState extends State<CampaignsScreen> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            'Kampanyalar',
+                            context.t('Kampanyalar'),
                             style: Theme.of(context).textTheme.headlineMedium?.copyWith(
                                   fontSize: 22,
                                   fontWeight: FontWeight.bold,
                                 ),
                           ),
                           Text(
-                            'Size özel fırsatlar ve ödüller',
+                            context.t('Size özel fırsatlar ve ödüller'),
                             style: Theme.of(context).textTheme.bodySmall?.copyWith(
                                   color: Colors.black54,
                                   fontSize: 12,
@@ -414,13 +366,13 @@ class _CampaignsScreenState extends State<CampaignsScreen> {
                         color: AppTheme.primaryColor,
                         child: _campaigns.isEmpty
                             ? ListView(
-                                padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+                                padding: const EdgeInsets.fromLTRB(16, 8, 16, 96),
                                 children: [
                                   _buildEmptyState(),
                                 ],
                               )
                             : ListView.builder(
-                                padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+                                padding: const EdgeInsets.fromLTRB(16, 8, 16, 96),
                                 itemCount: _campaigns.length,
                                 itemBuilder: (context, index) {
                                   final campaign = _campaigns[index];
@@ -433,7 +385,8 @@ class _CampaignsScreenState extends State<CampaignsScreen> {
           ),
         ),
       ),
-      bottomNavigationBar: _buildBottomNavigationBar(),
+      floatingActionButton: const QrFab(),
+      bottomNavigationBar: const AppBottomNav(currentIndex: AppBottomNav.campaigns),
     );
   }
 
@@ -460,7 +413,7 @@ class _CampaignsScreenState extends State<CampaignsScreen> {
             ),
             const SizedBox(height: 20),
             Text(
-              'Aktif kampanya bulunmuyor',
+              context.t('Aktif kampanya bulunmuyor'),
               style: Theme.of(context).textTheme.titleLarge?.copyWith(
                     color: Colors.black54,
                     fontSize: 18,
@@ -468,7 +421,7 @@ class _CampaignsScreenState extends State<CampaignsScreen> {
             ),
             const SizedBox(height: 8),
             Text(
-              'Yeni fırsatlar için tekrar kontrol edin',
+              context.t('Yeni fırsatlar için tekrar kontrol edin'),
               style: Theme.of(context).textTheme.bodySmall?.copyWith(
                     color: Colors.black38,
                   ),
@@ -549,7 +502,7 @@ class _CampaignsScreenState extends State<CampaignsScreen> {
                           const Icon(Icons.local_offer, size: 12, color: Colors.white),
                           const SizedBox(width: 4),
                           Text(
-                            'Kampanya',
+                            context.t('Kampanya'),
                             style: TextStyle(
                               color: Colors.white.withOpacity(0.95),
                               fontSize: 11,
@@ -616,34 +569,18 @@ class _CampaignsScreenState extends State<CampaignsScreen> {
                       if (products.isNotEmpty)
                         _buildInfoChip(
                           Icons.inventory_2_outlined,
-                          '${products.length} \u00fcr\u00fcn',
+                          products.length == 1 && products.first['discount_type'] == 'free'
+                              ? context.t('Ücretsiz {name}', {'name': '${products.first['name'] ?? ''}'})
+                              : context.t('{count} ürün', {'count': '${products.length}'}),
+                        ),
+                      if (campaign['min_purchase_amount'] != null)
+                        _buildInfoChip(
+                          Icons.shopping_basket_outlined,
+                          context.t('{amount} TL ve \u00fczeri al\u0131\u015fveri\u015fte',
+                              {'amount': NumberFormat('0.##').format(campaign['min_purchase_amount'])}),
                         ),
                     ],
                   ),
-
-                  if (campaign['valid_branches'] != null && campaign['valid_branches'].isNotEmpty) ...[
-                    const SizedBox(height: 10),
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Icon(
-                          Icons.location_on_outlined,
-                          size: 14,
-                          color: AppTheme.primaryColor.withOpacity(0.6),
-                        ),
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: Text(
-                            campaign['valid_branches'].join(', '),
-                            style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                              color: Colors.black54,
-                              fontSize: 12,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
 
                   const SizedBox(height: 16),
 
@@ -652,7 +589,7 @@ class _CampaignsScreenState extends State<CampaignsScreen> {
                     children: [
                       Expanded(
                         child: CustomButton(
-                          text: 'QR Kod Olu\u015ftur',
+                          text: context.t('QR Kod Oluştur'),
                           onPressed: () => _showProductSelectionDialog(campaign),
                           icon: Icons.qr_code_2,
                           height: 44,
@@ -702,91 +639,5 @@ class _CampaignsScreenState extends State<CampaignsScreen> {
     } catch (_) {
       return dateStr.length > 10 ? dateStr.substring(0, 10) : dateStr;
     }
-  }
-
-  Widget _buildBottomNavigationBar() {
-    return Container(
-      decoration: BoxDecoration(
-        color: Colors.white.withOpacity(0.95),
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withOpacity(0.08),
-            blurRadius: 12,
-            offset: const Offset(0, -2),
-          ),
-        ],
-      ),
-      child: ClipRRect(
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
-        child: BottomNavigationBar(
-          type: BottomNavigationBarType.fixed,
-          backgroundColor: Colors.transparent,
-          elevation: 0,
-          selectedItemColor: AppTheme.primaryColor,
-          unselectedItemColor: Colors.black38,
-          selectedFontSize: 11,
-          unselectedFontSize: 11,
-          currentIndex: 1,
-          onTap: (index) {
-            switch (index) {
-              case 0:
-                Navigator.of(context).pushReplacementNamed('/dashboard');
-                break;
-              case 1:
-                break;
-              case 2:
-                _generateDashboardQR();
-                break;
-              case 3:
-                Navigator.of(context).pushReplacementNamed('/redeem');
-                break;
-              case 4:
-                Navigator.of(context).pushNamed('/wheel');
-                break;
-              case 5:
-                Navigator.of(context).push(
-                  MaterialPageRoute(
-                    builder: (context) => const BranchesScreen(),
-                  ),
-                );
-                break;
-            }
-          },
-          items: const [
-            BottomNavigationBarItem(
-              icon: Icon(Icons.home_outlined),
-              activeIcon: Icon(Icons.home),
-              label: 'Ana Sayfa',
-            ),
-            BottomNavigationBarItem(
-              icon: Icon(Icons.campaign_outlined),
-              activeIcon: Icon(Icons.campaign),
-              label: 'Kampanyalar',
-            ),
-            BottomNavigationBarItem(
-              icon: Icon(Icons.qr_code_outlined),
-              activeIcon: Icon(Icons.qr_code),
-              label: 'QR Olu\u015ftur',
-            ),
-            BottomNavigationBarItem(
-              icon: Icon(Icons.redeem_outlined),
-              activeIcon: Icon(Icons.redeem),
-              label: 'Puan Kullan',
-            ),
-            BottomNavigationBarItem(
-              icon: Icon(Icons.casino_outlined),
-              activeIcon: Icon(Icons.casino),
-              label: '\u015eans \u00c7ark\u0131',
-            ),
-            BottomNavigationBarItem(
-              icon: Icon(Icons.store_outlined),
-              activeIcon: Icon(Icons.store),
-              label: '\u015eubeler',
-            ),
-          ],
-        ),
-      ),
-    );
   }
 }

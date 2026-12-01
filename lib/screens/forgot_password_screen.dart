@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../services/auth_service.dart';
+import '../services/locale_service.dart';
 import '../utils/app_theme.dart';
 import '../widgets/custom_text_field.dart';
 import '../widgets/custom_button.dart';
@@ -36,8 +37,9 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
 
       if (success && mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Şifre sıfırlama kodu e-posta adresinize gönderildi.'),
+          SnackBar(
+            content: Text(LocaleService.translate(
+                'Şifre sıfırlama kodu e-posta adresinize gönderildi.')),
             backgroundColor: Colors.green,
           ),
         );
@@ -47,8 +49,9 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
         );
       } else if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('E-posta adresi bulunamadı veya bir hata oluştu.'),
+          SnackBar(
+            content: Text(LocaleService.translate(
+                'E-posta adresi bulunamadı veya bir hata oluştu.')),
             backgroundColor: Colors.red,
           ),
         );
@@ -57,7 +60,8 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Hata: $e'),
+            content: Text(LocaleService.translate('Hata: {error}',
+                {'error': '$e'})),
             backgroundColor: Colors.red,
           ),
         );
@@ -110,14 +114,14 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
                       const SizedBox(height: 20),
                       
                       Text(
-                        'Şifremi Unuttum',
+                        context.t('Şifremi Unuttum'),
                         style: Theme.of(context).textTheme.headlineMedium,
                       ),
-                      
+
                       const SizedBox(height: 8),
-                      
+
                       Text(
-                        'E-posta adresinizi girin\nŞifre sıfırlama kodu göndereceğiz',
+                        context.t('E-posta adresinizi girin\nŞifre sıfırlama kodu göndereceğiz'),
                         textAlign: TextAlign.center,
                         style: Theme.of(context).textTheme.titleLarge?.copyWith(
                           color: Colors.black54,
@@ -141,24 +145,24 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
                       children: [
                         CustomTextField(
                           controller: _emailController,
-                          label: 'E-posta Adresi',
+                          label: context.t('E-posta Adresi'),
                           prefixIcon: Icons.email_outlined,
                           keyboardType: TextInputType.emailAddress,
                           validator: (value) {
                             if (value == null || value.isEmpty) {
-                              return 'E-posta adresi gerekli';
+                              return LocaleService.translate('E-posta adresi gerekli');
                             }
                             if (!RegExp(r'^[\w-\.]+@([\w-]+\.)+[\w-]{2,4}$').hasMatch(value)) {
-                              return 'Geçerli bir e-posta adresi girin';
+                              return LocaleService.translate('Geçerli bir e-posta adresi girin');
                             }
                             return null;
                           },
                         ),
-                        
+
                         const SizedBox(height: 30),
-                        
+
                         CustomButton(
-                          text: 'Sıfırlama Kodu Gönder',
+                          text: context.t('Sıfırlama Kodu Gönder'),
                           onPressed: _isLoading ? null : _requestPasswordReset,
                           isLoading: _isLoading,
                         ),
@@ -168,9 +172,9 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
                         // Back to Login
                         TextButton(
                           onPressed: () => Navigator.of(context).pop(),
-                          child: const Text(
-                            'Giriş Sayfasına Dön',
-                            style: TextStyle(
+                          child: Text(
+                            context.t('Giriş Sayfasına Dön'),
+                            style: const TextStyle(
                               color: Colors.grey,
                               fontWeight: FontWeight.w500,
                             ),

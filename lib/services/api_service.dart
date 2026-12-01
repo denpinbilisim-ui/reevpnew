@@ -217,6 +217,15 @@ class ApiService {
     }
   }
 
+  // Get top selling products
+  Future<Map<String, dynamic>> getTopProducts() async {
+    try {
+      return await get(AppConstants.topProductsEndpoint);
+    } catch (e) {
+      throw Exception('Top products fetch failed: $e');
+    }
+  }
+
   // Rate a product
   Future<Map<String, dynamic>> rateProduct({
     required String userId,
@@ -309,6 +318,68 @@ class ApiService {
       return response;
     } catch (e) {
       throw Exception('Çark geçmişi alınamadı: $e');
+    }
+  }
+
+  // Wheel delivery info (adres/iletişim bilgileri)
+  Future<Map<String, dynamic>> submitWheelDeliveryInfo({
+    required int spinId,
+    required Map<String, dynamic> info,
+    required Map<String, String> headers,
+  }) async {
+    try {
+      final response = await post(
+        '/api/wheel/delivery-info',
+        data: {'spin_id': spinId, ...info},
+        headers: headers,
+      );
+      return response;
+    } catch (e) {
+      throw Exception('Bilgiler gönderilemedi: $e');
+    }
+  }
+
+  // Aktif duyuruları getir (kullanıcının görmedikleri)
+  Future<Map<String, dynamic>> getAnnouncements({
+    required String userId,
+    Map<String, String>? headers,
+  }) async {
+    try {
+      final response = await get(
+        '${AppConstants.announcementsEndpoint}?user_id=$userId',
+        headers: headers,
+      );
+      return response;
+    } catch (e) {
+      throw Exception('Duyurular alınamadı: $e');
+    }
+  }
+
+  // Duyuruyu görüntülendi olarak işaretle
+  Future<Map<String, dynamic>> dismissAnnouncement({
+    required int announcementId,
+    required String userId,
+    Map<String, String>? headers,
+  }) async {
+    try {
+      final response = await post(
+        '${AppConstants.announcementsEndpoint}/$announcementId/view',
+        data: {'user_id': userId},
+        headers: headers,
+      );
+      return response;
+    } catch (e) {
+      throw Exception('Duyuru kapatılamadı: $e');
+    }
+  }
+
+  // Ana sayfadaki haberleri getir
+  Future<Map<String, dynamic>> getNews() async {
+    try {
+      final response = await get(AppConstants.newsEndpoint);
+      return response;
+    } catch (e) {
+      throw Exception('Haberler alınamadı: $e');
     }
   }
 

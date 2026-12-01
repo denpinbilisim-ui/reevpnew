@@ -1,0 +1,1074 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Pasta Sipariş - {{ branch.name }}</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" rel="stylesheet">
+    <style>
+        :root {
+            --primary-color: #8B4513;
+            --secondary-color: #D2691E;
+            --accent-color: #F4A460;
+        }
+        body {
+            background: linear-gradient(135deg, #f5f7fa 0%, #c3cfe2 100%);
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            min-height: 100vh;
+        }
+        .card {
+            border: none;
+            border-radius: 15px;
+            box-shadow: 0 8px 25px rgba(0,0,0,0.1);
+        }
+        .btn-primary {
+            background: linear-gradient(135deg, var(--primary-color) 0%, var(--secondary-color) 100%);
+            border: none;
+            border-radius: 25px;
+            padding: 10px 30px;
+            font-weight: 600;
+            transition: all 0.3s ease;
+        }
+        .btn-primary:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 5px 15px rgba(139, 69, 19, 0.4);
+        }
+        .nav-tabs .nav-link {
+            color: var(--primary-color);
+            font-weight: 600;
+            border-radius: 10px 10px 0 0;
+        }
+        .nav-tabs .nav-link.active {
+            background: linear-gradient(135deg, var(--primary-color) 0%, var(--secondary-color) 100%);
+            color: white;
+            border: none;
+        }
+        .pasta-card {
+            transition: all 0.3s ease;
+            cursor: pointer;
+        }
+        .pasta-card:hover {
+            transform: translateY(-3px);
+            box-shadow: 0 10px 30px rgba(0,0,0,0.15);
+        }
+        .pasta-card.selected {
+            border: 3px solid var(--secondary-color);
+            background: rgba(210, 105, 30, 0.05);
+        }
+        .quantity-input {
+            width: 70px;
+            text-align: center;
+        }
+        .durum-badge {
+            font-size: 0.85rem;
+            padding: 5px 12px;
+            border-radius: 20px;
+        }
+        .durum-beklemede { background: #6c757d; color: white; }
+        .durum-onaylandi { background: #0d6efd; color: white; }
+        .durum-uretimde { background: #fd7e14; color: white; }
+        .durum-tamamlandi { background: #20c997; color: white; }
+        .durum-sevkiyatta { background: #6610f2; color: white; }
+        .durum-sevk_edildi { background: #6f42c1; color: white; }
+        .durum-teslim_edildi { background: #ffc107; color: black; }
+        .durum-teslim_onaylandi { background: #198754; color: white; }
+        .loading-overlay {
+            position: fixed;
+            top: 0; left: 0; right: 0; bottom: 0;
+            background: rgba(255,255,255,0.8);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            z-index: 9999;
+        }
+    </style>
+</head>
+<body>
+<div class="loading-overlay" id="loadingOverlay" style="display: none;">
+    <div class="text-center">
+        <div class="spinner-border text-primary" style="width: 3rem; height: 3rem;" role="status">
+            <span class="visually-hidden">Yükleniyor...</span>
+        </div>
+        <p class="mt-2 text-muted">İşleniyor...</p>
+    </div>
+</div>
+
+<div class="container mt-4">
+    <!-- Header -->
+    <div class="card mb-4">
+        <div class="card-header bg-warning text-dark d-flex justify-content-between align-items-center">
+            <h4 class="mb-0"><i class="fas fa-birthday-cake"></i> Pasta Sipariş - {{ branch.name }}</h4>
+            <div>
+                <a href="{{ url_for('branch_panel') }}" class="btn btn-outline-dark btn-sm">
+                    <i class="fas fa-arrow-left"></i> Şube Paneline Dön
+                </a>
+                <a href="{{ url_for('branch_logout') }}" class="btn btn-outline-danger btn-sm">
+                    <i class="fas fa-sign-out-alt"></i> Çıkış
+                </a>
+            </div>
+        </div>
+    </div>
+
+    {% if not has_api_key %}
+    <!-- API Anahtarı Girişi (Admin şifre doğrulamalı) -->
+    <div class="row justify-content-center">
+        <div class="col-md-6">
+            <div class="card">
+                <div class="card-header bg-danger text-white">
+                    <h5 class="mb-0"><i class="fas fa-key"></i> ReevPasta API Anahtarı Girişi</h5>
+                </div>
+                <div class="card-body">
+                    <div class="alert alert-warning">
+                        <i class="fas fa-shield-alt"></i> <strong>Güvenlik:</strong> API anahtarını kaydetmek için admin şifresi gereklidir.
+                    </div>
+                    <form id="api-key-form">
+                        <div class="mb-3">
+                            <label for="admin_password" class="form-label">
+                                <i class="fas fa-lock"></i> Admin Şifresi
+                            </label>
+                            <input type="password" class="form-control" id="admin_password" 
+                                   placeholder="Admin şifresini girin..." required>
+                        </div>
+                        <div class="mb-3">
+                            <label for="api_key" class="form-label">
+                                <i class="fas fa-key"></i> ReevPasta API Anahtarı
+                            </label>
+                            <input type="text" class="form-control" id="api_key" 
+                                   placeholder="Şube API anahtarını girin..." required>
+                            <small class="text-muted">Her şubenin kendi API anahtarı vardır. Admin'den temin edin.</small>
+                        </div>
+                        <button type="submit" class="btn btn-primary w-100">
+                            <i class="fas fa-save"></i> API Anahtarını Kaydet
+                        </button>
+                    </form>
+                    <div id="api-key-result" class="mt-3" style="display: none;"></div>
+                </div>
+            </div>
+        </div>
+    </div>
+    {% else %}
+    <!-- API anahtarı ayarlı - ana arayüz -->
+    <div class="card mb-3">
+        <div class="card-body py-2">
+            <div class="d-flex justify-content-between align-items-center">
+                <span class="text-success">
+                    <i class="fas fa-check-circle"></i> API anahtarı tanımlı - Pasta sipariş sistemi aktif
+                </span>
+                <button class="btn btn-outline-danger btn-sm" id="delete-api-key-btn">
+                    <i class="fas fa-trash"></i> API Anahtarını Sil
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Sekmeler -->
+    <ul class="nav nav-tabs mb-3" id="pastaTabs" role="tablist">
+        <li class="nav-item" role="presentation">
+            <button class="nav-link active" id="pastalar-tab" data-bs-toggle="tab" data-bs-target="#pastalar" type="button" role="tab">
+                <i class="fas fa-birthday-cake"></i> Pastalar & Sipariş Ver
+            </button>
+        </li>
+        <li class="nav-item" role="presentation">
+            <button class="nav-link" id="siparisler-tab" data-bs-toggle="tab" data-bs-target="#siparisler" type="button" role="tab">
+                <i class="fas fa-list"></i> Siparişlerim
+            </button>
+        </li>
+        <li class="nav-item" role="presentation">
+            <button class="nav-link" id="sevkiyat-tab" data-bs-toggle="tab" data-bs-target="#sevkiyat" type="button" role="tab">
+                <i class="fas fa-truck"></i> Sevkiyat & Teslim Onayı
+            </button>
+        </li>
+    </ul>
+
+    <div class="tab-content" id="pastaTabsContent">
+        <!-- Pastalar & Sipariş Ver -->
+        <div class="tab-pane fade show active" id="pastalar" role="tabpanel">
+            <div class="card mb-3">
+                <div class="card-header">
+                    <h5 class="mb-0"><i class="fas fa-shopping-cart"></i> Yeni Sipariş Oluştur</h5>
+                </div>
+                <div class="card-body">
+                    <div id="pastalar-list">
+                        <div class="text-center py-5">
+                            <div class="spinner-border text-primary" role="status"></div>
+                            <p class="mt-2 text-muted">Pastalar yükleniyor...</p>
+                        </div>
+                    </div>
+                    <div id="sepet-bolumu" style="display: none;">
+                        <button class="btn btn-success w-100" id="siparis-gonder-btn">
+                            <i class="fas fa-paper-plane"></i> Siparişleri Gönder
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Siparişlerim -->
+        <div class="tab-pane fade" id="siparisler" role="tabpanel">
+            <div class="card mb-3">
+                <div class="card-header d-flex justify-content-between align-items-center">
+                    <h5 class="mb-0"><i class="fas fa-list"></i> Sipariş Listesi</h5>
+                    <select class="form-select form-select-sm" id="durum-filter" style="width: auto;">
+                        <option value="">Tüm Durumlar</option>
+                        <option value="beklemede">Beklemede</option>
+                        <option value="onaylandi">Onaylandı</option>
+                        <option value="uretimde">Üretimde</option>
+                        <option value="tamamlandi">Tamamlandı</option>
+                        <option value="sevkiyatta">Sevkiyatta</option>
+                        <option value="sevk_edildi">Sevk Edildi</option>
+                        <option value="teslim_edildi">Teslim Edildi</option>
+                        <option value="teslim_onaylandi">Teslim Onaylandı</option>
+                    </select>
+                </div>
+                <div class="card-body">
+                    <div id="siparisler-list">
+                        <div class="text-center py-5 text-muted">
+                            <i class="fas fa-list fa-3x mb-3"></i>
+                            <p>Siparişleri görmek için "Siparişlerim" sekmesine tıklayın.</p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Sevkiyat & Teslim Onayı -->
+        <div class="tab-pane fade" id="sevkiyat" role="tabpanel">
+            <div class="card mb-3">
+                <div class="card-header d-flex justify-content-between align-items-center">
+                    <h5 class="mb-0"><i class="fas fa-truck"></i> Sevkiyat Durumu</h5>
+                    <button class="btn btn-success btn-sm" id="qr-okut-btn">
+                        <i class="fas fa-qrcode"></i> Kurye QR Okut
+                    </button>
+                </div>
+                <div class="card-body">
+                    <div id="sevkiyat-list">
+                        <div class="text-center py-5 text-muted">
+                            <i class="fas fa-truck fa-3x mb-3"></i>
+                            <p>Sevkiyat durumunu görmek için sekmesine tıklayın.</p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+    {% endif %}
+</div>
+
+<!-- Sipariş Detay Modal -->
+<div class="modal fade" id="siparisDetayModal" tabindex="-1">
+    <div class="modal-dialog modal-lg">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title"><i class="fas fa-info-circle"></i> Sipariş Detayı</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body" id="siparis-detay-body"></div>
+        </div>
+    </div>
+</div>
+
+<!-- Teslim Onay Modal -->
+<div class="modal fade" id="teslimOnayModal" tabindex="-1">
+    <div class="modal-dialog modal-lg">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title"><i class="fas fa-signature"></i> Teslim Onayı</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body" id="teslim-onay-body"></div>
+        </div>
+    </div>
+</div>
+
+<!-- API Anahtarı Silme Modal -->
+<div class="modal fade" id="deleteApiKeyModal" tabindex="-1">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <div class="modal-header bg-danger text-white">
+                <h5 class="modal-title"><i class="fas fa-exclamation-triangle"></i> API Anahtarını Sil</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body">
+                <div class="alert alert-warning">
+                    API anahtarını silmek için admin şifresi gereklidir.
+                </div>
+                <div class="mb-3">
+                    <label class="form-label">Admin Şifresi</label>
+                    <input type="password" class="form-control" id="delete_admin_password" placeholder="Admin şifresi...">
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">İptal</button>
+                <button type="button" class="btn btn-danger" id="confirm-delete-api-key">
+                    <i class="fas fa-trash"></i> Sil
+                </button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Kurye QR Okuma Modal -->
+<div class="modal fade" id="qrOkutModal" tabindex="-1" data-bs-backdrop="static">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content">
+            <div class="modal-header bg-success text-white">
+                <h5 class="modal-title"><i class="fas fa-qrcode"></i> Kurye QR Kodu Okut</h5>
+                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" id="qr-modal-close"></button>
+            </div>
+            <div class="modal-body text-center">
+                <div id="qr-camera-section">
+                    <div class="mb-3">
+                        <i class="fas fa-qrcode fa-4x text-success mb-3"></i>
+                        <h6>Kuryenin Telefonundaki QR Kodu Okutun</h6>
+                    </div>
+                    <input type="file" class="form-control" id="qr-file-input" accept="image/*" capture="environment" style="display:none;">
+                    <div id="qr-processing" style="display:none;">
+                        <div class="spinner-border text-success" role="status"></div>
+                        <p class="mt-2 text-muted">QR kod okunuyor...</p>
+                    </div>
+                </div>
+                <div id="qr-manual-section" class="mt-3">
+                    <hr>
+                    <p class="text-muted small">Veya token'ı manuel girin:</p>
+                    <div class="input-group">
+                        <input type="text" class="form-control" id="qr-manual-token" placeholder="teslim_onay_token...">
+                        <button class="btn btn-success" id="qr-manual-submit">Onay Aç</button>
+                    </div>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">İptal</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
+<script>
+// ===== Yardımcı fonksiyonlar =====
+function showLoading() {
+    document.getElementById('loadingOverlay').style.display = 'flex';
+}
+function hideLoading() {
+    document.getElementById('loadingOverlay').style.display = 'none';
+}
+function showToast(message, type = 'success') {
+    const bg = type === 'success' ? 'bg-success' : type === 'error' ? 'bg-danger' : 'bg-warning';
+    const toast = document.createElement('div');
+    toast.className = `toast align-items-center text-white ${bg} border-0 show`;
+    toast.style.cssText = 'position:fixed;top:20px;right:20px;z-index:99999;min-width:300px;';
+    toast.innerHTML = `<div class="d-flex"><div class="toast-body">${message}</div><button type="button" class="btn-close btn-close-white me-2 m-auto" onclick="this.parentElement.parentElement.remove()"></button></div>`;
+    document.body.appendChild(toast);
+    setTimeout(() => toast.remove(), 4000);
+}
+function durumBadgeClass(durum) {
+    return 'durum-' + (durum || 'beklemede');
+}
+function durumText(durum) {
+    const map = {
+        'beklemede': 'Beklemede',
+        'onaylandi': 'Onaylandı',
+        'uretimde': 'Üretimde',
+        'tamamlandi': 'Tamamlandı',
+        'sevkiyatta': 'Sevkiyatta',
+        'sevk_edildi': 'Sevk Edildi',
+        'teslim_edildi': 'Teslim Edildi',
+        'teslim_onaylandi': 'Teslim Onaylandı'
+    };
+    return map[durum] || durum;
+}
+
+{% if not has_api_key %}
+// ===== API Anahtarı Kaydetme =====
+document.getElementById('api-key-form').addEventListener('submit', async function(e) {
+    e.preventDefault();
+    const adminPassword = document.getElementById('admin_password').value;
+    const apiKey = document.getElementById('api_key').value;
+    const resultDiv = document.getElementById('api-key-result');
+
+    showLoading();
+    try {
+        const res = await fetch('/branch/save_pasta_api_key', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ admin_password: adminPassword, api_key: apiKey })
+        });
+        const data = await res.json();
+        hideLoading();
+
+        if (data.success) {
+            resultDiv.innerHTML = `<div class="alert alert-success"><i class="fas fa-check-circle"></i> ${data.message}<br><small>Sayfa yenileniyor...</small></div>`;
+            showToast(data.message, 'success');
+            setTimeout(() => location.reload(), 1500);
+        } else {
+            resultDiv.innerHTML = `<div class="alert alert-danger"><i class="fas fa-exclamation-triangle"></i> ${data.error}</div>`;
+            showToast(data.error, 'error');
+        }
+    } catch (err) {
+        hideLoading();
+        resultDiv.innerHTML = `<div class="alert alert-danger">Bağlantı hatası: ${err.message}</div>`;
+        showToast('Bağlantı hatası', 'error');
+    }
+});
+{% else %}
+// ===== API Anahtarı Silme =====
+document.getElementById('delete-api-key-btn').addEventListener('click', function() {
+    new bootstrap.Modal(document.getElementById('deleteApiKeyModal')).show();
+});
+
+document.getElementById('confirm-delete-api-key').addEventListener('click', async function() {
+    const adminPassword = document.getElementById('delete_admin_password').value;
+    if (!adminPassword) {
+        showToast('Admin şifresi gerekli', 'error');
+        return;
+    }
+    showLoading();
+    try {
+        const res = await fetch('/branch/delete_pasta_api_key', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ admin_password: adminPassword })
+        });
+        const data = await res.json();
+        hideLoading();
+        if (data.success) {
+            showToast(data.message, 'success');
+            setTimeout(() => location.reload(), 1500);
+        } else {
+            showToast(data.error, 'error');
+        }
+    } catch (err) {
+        hideLoading();
+        showToast('Bağlantı hatası', 'error');
+    }
+});
+
+// ===== Pastalar & Sepet =====
+let pastalarData = [];
+let sepet = {};
+
+async function loadPastalar() {
+    try {
+        const res = await fetch('/branch/pasta-api/pastalar');
+        const data = await res.json();
+        if (Array.isArray(data)) {
+            pastalarData = data;
+            renderPastalar();
+        } else if (data.error) {
+            document.getElementById('pastalar-list').innerHTML = `<div class="alert alert-danger"><i class="fas fa-exclamation-triangle"></i> ${data.error}</div>`;
+        }
+    } catch (err) {
+        document.getElementById('pastalar-list').innerHTML = `<div class="alert alert-danger">Pastalar yüklenemedi: ${err.message}</div>`;
+    }
+}
+
+function renderPastalar() {
+    const container = document.getElementById('pastalar-list');
+    if (pastalarData.length === 0) {
+        container.innerHTML = '<div class="text-center text-muted py-4">Sipariş verilebilecek pasta bulunamadı.</div>';
+        return;
+    }
+    container.innerHTML = `
+        <div class="mb-3">
+            <label class="form-label fw-bold"><i class="fas fa-list"></i> Pasta Seçin</label>
+            <select class="form-select" id="pasta-select" size="8" style="height:auto;min-height:180px;">
+                ${pastalarData.map(p => `
+                    <option value="${p.id}" ${sepet[p.id] ? 'disabled' : ''}>
+                        ${p.ad}
+                    </option>
+                `).join('')}
+            </select>
+        </div>
+        <button class="btn btn-primary w-100 mb-3" onclick="addPastaToSepet()">
+            <i class="fas fa-plus"></i> Sepete Ekle
+        </button>
+
+        <hr>
+
+        <h6 class="fw-bold"><i class="fas fa-shopping-basket"></i> Sepet</h6>
+        <div id="sepet-listesi"></div>
+    `;
+    renderSepet();
+}
+
+function addPastaToSepet() {
+    const select = document.getElementById('pasta-select');
+    if (!select || select.selectedIndex < 0) {
+        showToast('Lütfen bir pasta seçin', 'warning');
+        return;
+    }
+    const opt = select.options[select.selectedIndex];
+    if (opt.disabled) {
+        showToast('Bu pasta zaten sepette', 'warning');
+        return;
+    }
+    const pastaId = parseInt(opt.value);
+    sepet[pastaId] = 1;
+    opt.disabled = true;
+    renderSepet();
+}
+
+function removePastaFromSepet(pastaId) {
+    delete sepet[pastaId];
+    const opt = document.querySelector(`#pasta-select option[value="${pastaId}"]`);
+    if (opt) opt.disabled = false;
+    renderSepet();
+}
+
+function changeMiktar(pastaId, delta) {
+    if (!sepet[pastaId]) return;
+    let val = sepet[pastaId] + delta;
+    if (val < 1) val = 1;
+    sepet[pastaId] = val;
+    renderSepet();
+}
+
+function updateMiktar(pastaId, val) {
+    val = parseInt(val) || 1;
+    if (val < 1) val = 1;
+    if (sepet[pastaId]) {
+        sepet[pastaId] = val;
+        renderSepet();
+    }
+}
+
+function toggleAll(checkbox) {}
+function onPastaSelect(pastaId, selected) {}
+function toggleSepet(pastaId) {}
+function setupTargetSelectionListener() {}
+function changeSelectedMiktar(delta) {}
+function updateSelectedMiktar(val) {}
+function updateSelectedTutar(pastaId) {}
+function addSelectedToSepet() {}
+function removeSelectedFromSepet() {}
+
+function renderSepet() {
+    const sepetDiv = document.getElementById('sepet-bolumu');
+    const sepetList = document.getElementById('sepet-listesi');
+    const ids = Object.keys(sepet);
+
+    if (ids.length === 0) {
+        if (sepetDiv) sepetDiv.style.display = 'none';
+        if (sepetList) sepetList.innerHTML = '<p class="text-muted text-center py-3">Sepet boş. Yukarıdan pasta seçip ekleyin.</p>';
+        return;
+    }
+
+    if (sepetDiv) sepetDiv.style.display = 'block';
+    if (!sepetList) return;
+
+    let html = '<div class="table-responsive"><table class="table table-sm table-bordered align-middle"><thead><tr><th>Pasta</th><th style="width:130px;">Miktar</th><th style="width:100px;">Tutar</th><th style="width:40px;"></th></tr></thead><tbody>';
+    let toplam = 0;
+    ids.forEach(id => {
+        const p = pastalarData.find(x => x.id == id);
+        if (!p) return;
+        const tutar = parseFloat(p.fiyat) * sepet[id];
+        toplam += tutar;
+        html += `
+            <tr>
+                <td>${p.ad}<br><small class="text-muted">${parseFloat(p.fiyat).toFixed(2)} TL x ${sepet[id]}</small></td>
+                <td>
+                    <div class="input-group input-group-sm">
+                        <button class="btn btn-outline-secondary" type="button" onclick="changeMiktar(${id},-1)">-</button>
+                        <input type="number" class="form-control text-center" value="${sepet[id]}" min="1" onchange="updateMiktar(${id}, this.value)" style="max-width:50px;">
+                        <button class="btn btn-outline-secondary" type="button" onclick="changeMiktar(${id},1)">+</button>
+                    </div>
+                </td>
+                <td><strong>${tutar.toFixed(2)} TL</strong></td>
+                <td><button class="btn btn-sm btn-outline-danger" onclick="removePastaFromSepet(${id})"><i class="fas fa-times"></i></button></td>
+            </tr>
+        `;
+    });
+    html += `</tbody><tfoot><tr><th colspan="2" class="text-end">Toplam:</th><th colspan="2">${toplam.toFixed(2)} TL</th></tr></tfoot></table></div>`;
+    sepetList.innerHTML = html;
+}
+
+document.getElementById('siparis-gonder-btn').addEventListener('click', async function() {
+    const ids = Object.keys(sepet);
+    if (ids.length === 0) {
+        showToast('Sepet boş', 'warning');
+        return;
+    }
+    if (!confirm(`${ids.length} adet sipariş oluşturulacak. Onaylıyor musunuz?`)) return;
+
+    const siparisler = ids.map(id => ({ pasta_id: parseInt(id), miktar: sepet[id] }));
+    showLoading();
+    try {
+        const res = await fetch('/branch/pasta-api/siparis-olustur', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ siparisler })
+        });
+        const data = await res.json();
+        hideLoading();
+        if (data.success) {
+            showToast(data.message, 'success');
+            sepet = {};
+            document.querySelectorAll('#pasta-select option').forEach(o => o.disabled = false);
+            renderSepet();
+            // Siparişler sekmesini yükle
+            loadSiparisler();
+        } else {
+            showToast(data.error || 'Sipariş oluşturulamadı', 'error');
+        }
+    } catch (err) {
+        hideLoading();
+        showToast('Bağlantı hatası: ' + err.message, 'error');
+    }
+});
+
+// ===== Siparişlerim =====
+async function loadSiparisler(durum = '') {
+    const container = document.getElementById('siparisler-list');
+    container.innerHTML = '<div class="text-center py-4"><div class="spinner-border text-primary"></div><p class="mt-2">Siparişler yükleniyor...</p></div>';
+    try {
+        let url = '/branch/pasta-api/siparisler';
+        if (durum) url += '?durum=' + durum;
+        const res = await fetch(url);
+        const data = await res.json();
+        if (Array.isArray(data)) {
+            renderSiparisler(data);
+        } else if (data.error) {
+            container.innerHTML = `<div class="alert alert-danger">${data.error}</div>`;
+        }
+    } catch (err) {
+        container.innerHTML = `<div class="alert alert-danger">Siparişler yüklenemedi: ${err.message}</div>`;
+    }
+}
+
+function renderSiparisler(siparisler) {
+    const container = document.getElementById('siparisler-list');
+    if (siparisler.length === 0) {
+        container.innerHTML = '<div class="text-center text-muted py-4"><i class="fas fa-inbox fa-3x mb-3"></i><p>Henüz sipariş bulunmuyor.</p></div>';
+        return;
+    }
+    container.innerHTML = `
+        <div class="table-responsive">
+            <table class="table table-hover">
+                <thead><tr><th>#</th><th>Pasta</th><th>Miktar</th><th>Durum</th><th>Tarih</th><th></th></tr></thead>
+                <tbody>
+                    ${siparisler.map(s => `
+                        <tr>
+                            <td><strong>${s.siparis_no || s.id}</strong></td>
+                            <td>${s.pasta}</td>
+                            <td>${s.miktar}</td>
+                            <td><span class="durum-badge ${durumBadgeClass(s.durum)}">${s.durum_aciklama || durumText(s.durum)}</span></td>
+                            <td><small>${s.siparis_tarihi || '-'}</small></td>
+                            <td><button class="btn btn-sm btn-outline-primary" onclick="showSiparisDetay(${s.id})"><i class="fas fa-eye"></i></button></td>
+                        </tr>
+                    `).join('')}
+                </tbody>
+            </table>
+        </div>
+    `;
+}
+
+document.getElementById('durum-filter').addEventListener('change', function() {
+    loadSiparisler(this.value);
+});
+
+async function showSiparisDetay(id) {
+    const body = document.getElementById('siparis-detay-body');
+    body.innerHTML = '<div class="text-center"><div class="spinner-border"></div></div>';
+    new bootstrap.Modal(document.getElementById('siparisDetayModal')).show();
+    try {
+        const res = await fetch(`/branch/pasta-api/siparis/${id}`);
+        const s = await res.json();
+        if (s.error) {
+            body.innerHTML = `<div class="alert alert-danger">${s.error}</div>`;
+            return;
+        }
+        body.innerHTML = `
+            <table class="table table-bordered">
+                <tr><th>Sipariş No</th><td>${s.siparis_no || s.id}</td></tr>
+                <tr><th>Şube</th><td>${s.sube || '-'}</td></tr>
+                <tr><th>Pasta</th><td>${s.pasta}</td></tr>
+                <tr><th>Miktar</th><td>${s.miktar}</td></tr>
+                <tr><th>Durum</th><td><span class="durum-badge ${durumBadgeClass(s.durum)}">${s.durum_aciklama || durumText(s.durum)}</span></td></tr>
+                <tr><th>Sipariş Tarihi</th><td>${s.siparis_tarihi || '-'}</td></tr>
+                <tr><th>Üretim Başlangıç</th><td>${s.uretim_baslangic || '-'}</td></tr>
+                <tr><th>Üretim Bitiş</th><td>${s.uretim_bitis || '-'}</td></tr>
+                <tr><th>Sevkiyat Başlangıç</th><td>${s.sevkiyat_baslangic || '-'}</td></tr>
+                <tr><th>Sevk Tarihi</th><td>${s.sevk_tarihi || '-'}</td></tr>
+                <tr><th>Teslim Tarihi</th><td>${s.teslim_tarihi || '-'}</td></tr>
+                <tr><th>Sevk Edilen Miktar</th><td>${s.sevk_edilen_miktar || '-'}</td></tr>
+                <tr><th>Teslim Edilen Miktar</th><td>${s.teslim_edilen_miktar || '-'}</td></tr>
+                ${s.teslim_fotografi ? `<tr><th>Teslim Fotoğrafı</th><td><img src="${s.teslim_fotografi}" class="img-fluid" style="max-width:200px;"></td></tr>` : ''}
+            </table>
+        `;
+    } catch (err) {
+        body.innerHTML = `<div class="alert alert-danger">Hata: ${err.message}</div>`;
+    }
+}
+
+// ===== Sevkiyat & Teslim Onayı =====
+async function loadSevkiyat() {
+    const container = document.getElementById('sevkiyat-list');
+    container.innerHTML = '<div class="text-center py-4"><div class="spinner-border text-primary"></div><p class="mt-2">Sevkiyat durumu yükleniyor...</p></div>';
+    try {
+        const res = await fetch('/branch/pasta-api/sevkiyat-durum');
+        const data = await res.json();
+        if (Array.isArray(data)) {
+            // Token'ları global olarak sakla — QR okuma sırasında benzerlik eşleştirmesi için
+            window.sevkiyatTokens = [...new Set(data.map(item => item.teslim_onay_token).filter(t => t))];
+            renderSevkiyat(data);
+        } else if (data.error) {
+            container.innerHTML = `<div class="alert alert-danger">${data.error}</div>`;
+        }
+    } catch (err) {
+        container.innerHTML = `<div class="alert alert-danger">Sevkiyat durumu yüklenemedi: ${err.message}</div>`;
+    }
+}
+
+function renderSevkiyat(items) {
+    const container = document.getElementById('sevkiyat-list');
+    if (items.length === 0) {
+        container.innerHTML = '<div class="text-center text-muted py-4"><i class="fas fa-truck fa-3x mb-3"></i><p>Aktif sevkiyat bulunmuyor.</p></div>';
+        return;
+    }
+    // Token'lara göre grupla
+    const groups = {};
+    items.forEach(item => {
+        const token = item.teslim_onay_token;
+        if (token) {
+            if (!groups[token]) groups[token] = [];
+            groups[token].push(item);
+        }
+    });
+
+    let html = '';
+    Object.entries(groups).forEach(([token, orders]) => {
+        const first = orders[0];
+        const onayli = first.durum === 'teslim_onaylandi';
+        html += `
+            <div class="card mb-3 ${onayli ? 'border-success' : 'border-warning'}">
+                <div class="card-header ${onayli ? 'bg-success' : 'bg-warning'} text-${onayli ? 'white' : 'dark'} d-flex justify-content-between align-items-center">
+                    <span><i class="fas fa-truck"></i> Sevkiyat Batch (${orders.length} sipariş)</span>
+                    <span class="durum-badge ${durumBadgeClass(first.durum)}">${first.durum_aciklama || durumText(first.durum)}</span>
+                </div>
+                <div class="card-body">
+                    <table class="table table-sm">
+                        <thead><tr><th>#</th><th>Pasta</th><th>Miktar</th><th>Sevk</th><th>Teslim</th><th>Durum</th></tr></thead>
+                        <tbody>
+                            ${orders.map(o => `
+                                <tr>
+                                    <td>${o.siparis_id}</td>
+                                    <td>${o.pasta}</td>
+                                    <td>${o.miktar}</td>
+                                    <td>${o.sevk_edilen_miktar || '-'}</td>
+                                    <td>${o.teslim_edilen_miktar || '-'}</td>
+                                    <td><span class="durum-badge ${durumBadgeClass(o.durum)}">${o.durum_aciklama || durumText(o.durum)}</span></td>
+                                </tr>
+                            `).join('')}
+                        </tbody>
+                    </table>
+                    <div class="text-muted small mb-2">
+                        Sevkiyatçı: ${first.sevkiyatci_adi || '-'} |
+                        Başlangıç: ${first.sevkiyat_baslangic || '-'} |
+                        Bitiş: ${first.sevkiyat_bitis || '-'}
+                        ${first.teslim_onaylayan ? `| Onaylayan: ${first.teslim_onaylayan}` : ''}
+                    </div>
+                    ${!onayli ? `<span class="text-warning"><i class="fas fa-clock"></i> Onay bekliyor — QR okutarak onaylayın</span>` : '<span class="text-success"><i class="fas fa-check-circle"></i> Onaylandı</span>'}
+                </div>
+            </div>
+        `;
+    });
+    container.innerHTML = html || '<div class="text-center text-muted py-4">Sevkiyat bulunmuyor.</div>';
+}
+
+async function openTeslimOnay(token) {
+    const body = document.getElementById('teslim-onay-body');
+    body.innerHTML = '<div class="text-center"><div class="spinner-border"></div></div>';
+    new bootstrap.Modal(document.getElementById('teslimOnayModal')).show();
+    try {
+        const res = await fetch(`/branch/pasta-api/onay-durum/${token}`);
+        const data = await res.json();
+        if (data.error) {
+            body.innerHTML = `<div class="alert alert-danger">${data.error}</div>`;
+            return;
+        }
+        if (data.onaylandi) {
+            body.innerHTML = `<div class="alert alert-success"><i class="fas fa-check-circle"></i> Bu teslimat zaten onaylanmış.<br>Onaylayan: ${data.onaylayan}<br>Tarih: ${data.onay_tarihi}</div>`;
+            return;
+        }
+        renderTeslimOnayForm(token, data);
+    } catch (err) {
+        body.innerHTML = `<div class="alert alert-danger">Hata: ${err.message}</div>`;
+    }
+}
+
+function renderTeslimOnayForm(token, data) {
+    const body = document.getElementById('teslim-onay-body');
+    const siparisler = data.siparisler || [];
+    body.innerHTML = `
+        <div class="alert alert-info">
+            <strong>Sevkiyatçı:</strong> ${data.sevkiyatci_adi || '-'} |
+            <strong>Sipariş Adet:</strong> ${data.siparis_adet || siparisler.length}
+        </div>
+        <h6><i class="fas fa-check-square"></i> Kalem Onayı</h6>
+        <table class="table table-bordered">
+            <thead><tr><th>#</th><th>Pasta</th><th>Miktar</th><th>Teslim Edilen</th><th>Onaylanan</th><th>Durum</th></tr></thead>
+            <tbody>
+                ${siparisler.map(s => `
+                    <tr id="kalem-row-${s.siparis_id}">
+                        <td>${s.siparis_id}</td>
+                        <td>${s.pasta}</td>
+                        <td>${s.miktar}</td>
+                        <td>${s.teslim_edilen_miktar || '-'}</td>
+                        <td>
+                            <input type="number" class="form-control form-control-sm kalem-miktar" 
+                                   data-siparis-id="${s.siparis_id}" 
+                                   value="${s.teslim_edilen_miktar || s.miktar}" min="0" style="width:80px;">
+                        </td>
+                        <td><span class="durum-badge ${durumBadgeClass(s.durum)}">${durumText(s.durum)}</span></td>
+                    </tr>
+                `).join('')}
+            </tbody>
+        </table>
+        <button class="btn btn-success btn-sm mb-3" id="kalem-onayla-btn" data-token="${token}">
+            <i class="fas fa-check"></i> Tüm Kalemleri Onayla
+        </button>
+
+        <hr>
+        <h6><i class="fas fa-user-check"></i> Final Onay</h6>
+        <div class="row">
+            <div class="col-md-6">
+                <div class="mb-2">
+                    <label class="form-label">Ad</label>
+                    <input type="text" class="form-control" id="onay-ad" placeholder="Teslim alan adı...">
+                </div>
+            </div>
+            <div class="col-md-6">
+                <div class="mb-2">
+                    <label class="form-label">Soyad</label>
+                    <input type="text" class="form-control" id="onay-soyad" placeholder="Teslim alan soyadı...">
+                </div>
+            </div>
+        </div>
+        <button class="btn btn-primary w-100 mt-3" id="final-onayla-btn" data-token="${token}">
+            <i class="fas fa-check-double"></i> Final Onayla (Teslimatı Tamamla)
+        </button>
+        <div id="onay-result" class="mt-3"></div>
+    `;
+
+    document.getElementById('kalem-onayla-btn').addEventListener('click', () => kalemOnayla(token));
+    document.getElementById('final-onayla-btn').addEventListener('click', () => finalOnayla(token));
+}
+
+async function kalemOnayla(token) {
+    const inputs = document.querySelectorAll('.kalem-miktar');
+    showLoading();
+    let hata = 0;
+    for (const input of inputs) {
+        const siparisId = input.dataset.siparisId;
+        const miktar = parseInt(input.value) || 0;
+        try {
+            const res = await fetch(`/branch/pasta-api/teslim-onay/${token}`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ action: 'kalem_onayla', siparis_id: parseInt(siparisId), onaylanan_miktar: miktar })
+            });
+            const data = await res.json();
+            if (!data.success) {
+                hata++;
+                showToast(`#${siparisId}: ${data.error}`, 'error');
+            }
+        } catch (err) {
+            hata++;
+            showToast(`#${siparisId} hatası: ${err.message}`, 'error');
+        }
+    }
+    hideLoading();
+    if (hata === 0) {
+        showToast('Tüm kalemler onaylandı', 'success');
+    }
+}
+
+async function finalOnayla(token) {
+    const ad = document.getElementById('onay-ad').value.trim();
+    const soyad = document.getElementById('onay-soyad').value.trim();
+
+    if (!ad || !soyad) {
+        showToast('İsim ve soyisim gerekli', 'error');
+        return;
+    }
+
+    showLoading();
+    try {
+        const res = await fetch(`/branch/pasta-api/teslim-onay/${token}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'final_onayla', ad, soyad })
+        });
+        const data = await res.json();
+        hideLoading();
+        const resultDiv = document.getElementById('onay-result');
+        if (data.success) {
+            resultDiv.innerHTML = `<div class="alert alert-success"><i class="fas fa-check-circle"></i> ${data.message}<br>Onaylayan: ${data.onaylayan}<br>Tarih: ${data.onay_tarihi}</div>`;
+            showToast(data.message, 'success');
+            setTimeout(() => {
+                bootstrap.Modal.getInstance(document.getElementById('teslimOnayModal')).hide();
+                loadSevkiyat();
+            }, 2500);
+        } else {
+            resultDiv.innerHTML = `<div class="alert alert-danger">${data.error}</div>`;
+            showToast(data.error, 'error');
+        }
+    } catch (err) {
+        hideLoading();
+        showToast('Bağlantı hatası: ' + err.message, 'error');
+    }
+}
+
+// ===== Kurye QR Okuma =====
+document.getElementById('qr-okut-btn').addEventListener('click', function() {
+    document.getElementById('qr-file-input').value = '';
+    document.getElementById('qr-processing').style.display = 'none';
+    document.getElementById('qr-camera-section').style.display = 'block';
+    document.getElementById('qr-manual-token').value = '';
+    new bootstrap.Modal(document.getElementById('qrOkutModal')).show();
+});
+
+document.getElementById('qr-file-input').addEventListener('change', function(event) {
+    const file = event.target.files[0];
+    if (!file) return;
+
+    document.getElementById('qr-processing').style.display = 'block';
+
+    const reader = new FileReader();
+    reader.onload = function(e) {
+        const img = new Image();
+        img.onload = function() {
+            const canvas = document.createElement('canvas');
+            const ctx = canvas.getContext('2d');
+            canvas.width = img.width;
+            canvas.height = img.height;
+            ctx.drawImage(img, 0, 0);
+            const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+            const code = jsQR(imageData.data, imageData.width, imageData.height);
+
+            document.getElementById('qr-processing').style.display = 'none';
+
+            if (code && code.data) {
+                processTeslimToken(code.data.trim());
+            } else {
+                showToast('QR kod bulunamadı. Lütfen net bir fotoğraf çekin.', 'error');
+            }
+        };
+        img.src = e.target.result;
+    };
+    reader.readAsDataURL(file);
+});
+
+document.getElementById('qr-manual-submit').addEventListener('click', function() {
+    const token = document.getElementById('qr-manual-token').value.trim();
+    if (!token) {
+        showToast('Token girin', 'error');
+        return;
+    }
+    processTeslimToken(token);
+});
+
+async function processTeslimToken(rawToken) {
+    // QR'dan gelen veriyi temizle — URL formatında olabilir
+    let token = rawToken.trim();
+
+    // URL formatından token'ı çıkar: http://.../teslim-onay/TOKEN veya /onay-durum/TOKEN
+    const patterns = [
+        /\/teslim-onay\/([A-Za-z0-9_-]+)/,
+        /\/onay-durum\/([A-Za-z0-9_-]+)/,
+        /teslim_onay_token[=: ]([A-Za-z0-9_-]+)/i,
+    ];
+    for (const p of patterns) {
+        const m = token.match(p);
+        if (m) {
+            token = m[1];
+            break;
+        }
+    }
+
+    // Hâlâ URL varsa (eşleşme yoksa), son parçayı al
+    if (token.includes('/')) {
+        const parts = token.split('/');
+        token = parts[parts.length - 1];
+    }
+
+    // Boşluk ve özel karakterleri temizle
+    token = token.replace(/[^A-Za-z0-9_-]/g, '');
+
+    if (!token || token.length < 5) {
+        showToast('Geçersiz QR kod. Token bulunamadı.', 'error');
+        return;
+    }
+
+    console.log('Temizlenmiş token:', token);
+
+    // QR okuma hatası olabilir — sevkiyat durumundan bilinen token'larla karşılaştır
+    // Levenshtein benzerliği ile en yakın token'ı bul
+    if (window.sevkiyatTokens && window.sevkiyatTokens.length > 0) {
+        let bestMatch = null;
+        let bestScore = 0;
+        for (const realToken of window.sevkiyatTokens) {
+            const score = tokenSimilarity(token, realToken);
+            if (score > bestScore) {
+                bestScore = score;
+                bestMatch = realToken;
+            }
+        }
+        if (bestMatch && bestScore > 0.7) {
+            console.log(`Token eşleştirildi: ${token} -> ${bestMatch} (skor: ${bestScore})`);
+            token = bestMatch;
+        } else if (bestMatch) {
+            console.log(`Token benzer ama düşük skor: ${token} vs ${bestMatch} (skor: ${bestScore})`);
+        }
+    }
+
+    // QR modal'ı kapat
+    const qrModal = document.getElementById('qrOkutModal');
+    if (qrModal) {
+        const inst = bootstrap.Modal.getInstance(qrModal);
+        if (inst) inst.hide();
+    }
+    // Teslim onay modal'ını aç
+    await openTeslimOnay(token);
+}
+
+// Token benzerlik skoru (Levenshtein tabanlı)
+function tokenSimilarity(a, b) {
+    if (!a || !b) return 0;
+    const maxLen = Math.max(a.length, b.length);
+    if (maxLen === 0) return 1;
+    const dist = levenshtein(a, b);
+    return 1 - (dist / maxLen);
+}
+
+function levenshtein(a, b) {
+    const m = a.length, n = b.length;
+    if (m === 0) return n;
+    if (n === 0) return m;
+    const dp = Array.from({length: m + 1}, () => new Array(n + 1).fill(0));
+    for (let i = 0; i <= m; i++) dp[i][0] = i;
+    for (let j = 0; j <= n; j++) dp[0][j] = j;
+    for (let i = 1; i <= m; i++) {
+        for (let j = 1; j <= n; j++) {
+            if (a[i-1] === b[j-1]) {
+                dp[i][j] = dp[i-1][j-1];
+            } else {
+                dp[i][j] = 1 + Math.min(dp[i-1][j], dp[i][j-1], dp[i-1][j-1]);
+            }
+        }
+    }
+    return dp[m][n];
+}
+
+// ===== Tab değişim olayları =====
+document.getElementById('siparisler-tab').addEventListener('shown.bs.tab', () => loadSiparisler(''));
+document.getElementById('sevkiyat-tab').addEventListener('shown.bs.tab', () => loadSevkiyat());
+
+// Sayfa yüklenince pastaları otomatik yükle
+loadPastalar();
+{% endif %}
+</script>
+</body>
+</html>

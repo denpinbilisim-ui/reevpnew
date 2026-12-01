@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../services/auth_service.dart';
 import '../services/api_service.dart';
+import '../services/locale_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/app_constants.dart';
 import '../widgets/custom_button.dart';
@@ -111,7 +112,8 @@ class _SurveyScreenState extends State<SurveyScreen> {
         } else {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
-              content: Text(response['error'] ?? 'Anket gönderilirken hata oluştu'),
+              content: Text(response['error'] ??
+                  LocaleService.translate('Anket gönderilirken hata oluştu')),
               backgroundColor: Colors.red,
             ),
           );
@@ -121,7 +123,8 @@ class _SurveyScreenState extends State<SurveyScreen> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Anket gönderilirken hata: $e'),
+            content: Text(LocaleService.translate(
+                'Anket gönderilirken hata: {error}', {'error': '$e'})),
             backgroundColor: Colors.red,
           ),
         );
@@ -160,7 +163,7 @@ class _SurveyScreenState extends State<SurveyScreen> {
               ),
               const SizedBox(height: 20),
               Text(
-                'Teşekkür Ederiz!',
+                context.t('Teşekkür Ederiz!'),
                 style: Theme.of(context).textTheme.titleLarge?.copyWith(
                       color: Colors.black87,
                       fontWeight: FontWeight.bold,
@@ -168,7 +171,7 @@ class _SurveyScreenState extends State<SurveyScreen> {
               ),
               const SizedBox(height: 12),
               Text(
-                'Anket yanıtlarınız başarıyla kaydedildi. Görüşleriniz bizim için çok değerli.',
+                context.t('Anket yanıtlarınız başarıyla kaydedildi. Görüşleriniz bizim için çok değerli.'),
                 style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                       color: Colors.black87,
                     ),
@@ -176,7 +179,7 @@ class _SurveyScreenState extends State<SurveyScreen> {
               ),
               const SizedBox(height: 24),
               CustomButton(
-                text: 'Tamam',
+                text: context.t('Tamam'),
                 onPressed: () {
                   Navigator.of(context).pop(); // Close dialog
                   Navigator.of(context).pop(); // Close survey screen
@@ -251,7 +254,8 @@ class _SurveyScreenState extends State<SurveyScreen> {
                     ),
                     const SizedBox(height: 8),
                     Text(
-                      'Soru ${_currentQuestionIndex + 1} / ${questions.length}',
+                      context.t('Soru {current} / {total}',
+                          {'current': '${_currentQuestionIndex + 1}', 'total': '${questions.length}'}),
                       style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                             color: Colors.black54,
                           ),
@@ -285,7 +289,7 @@ class _SurveyScreenState extends State<SurveyScreen> {
                     if (_currentQuestionIndex > 0)
                       Expanded(
                         child: CustomButton(
-                          text: 'Önceki',
+                          text: context.t('Önceki'),
                           onPressed: _previousQuestion,
                           backgroundColor: Colors.black.withOpacity(0.08),
                           textColor: Colors.black87,
@@ -295,8 +299,10 @@ class _SurveyScreenState extends State<SurveyScreen> {
                     Expanded(
                       child: CustomButton(
                         text: _currentQuestionIndex == questions.length - 1
-                            ? (_isSubmitting ? 'Gönderiliyor...' : 'Gönder')
-                            : 'Sonraki',
+                            ? (_isSubmitting
+                                ? context.t('Gönderiliyor...')
+                                : context.t('Gönder'))
+                            : context.t('Sonraki'),
                         onPressed: _isCurrentQuestionAnswered() && !_isSubmitting
                             ? _nextQuestion
                             : null,
@@ -367,7 +373,7 @@ class _SurveyScreenState extends State<SurveyScreen> {
       case 'yes_no':
         return _buildYesNoWidget(questionId);
       default:
-        return const Text('Desteklenmeyen soru tipi');
+        return Text(context.t('Desteklenmeyen soru tipi'));
     }
   }
 
@@ -376,7 +382,7 @@ class _SurveyScreenState extends State<SurveyScreen> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          '1-5 arasında puanlayın:',
+          context.t('1-5 arasında puanlayın:'),
           style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                 color: Colors.black87,
               ),
@@ -432,7 +438,7 @@ class _SurveyScreenState extends State<SurveyScreen> {
       },
       maxLines: 4,
       decoration: InputDecoration(
-        hintText: 'Cevabınızı buraya yazın...',
+        hintText: context.t('Cevabınızı buraya yazın...'),
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(12),
         ),
@@ -533,7 +539,7 @@ class _SurveyScreenState extends State<SurveyScreen> {
                 ),
               ),
               child: Text(
-                'Evet',
+                context.t('Evet'),
                 textAlign: TextAlign.center,
                 style: TextStyle(
                   color: _answers[questionId] == true
@@ -570,7 +576,7 @@ class _SurveyScreenState extends State<SurveyScreen> {
                 ),
               ),
               child: Text(
-                'Hayır',
+                context.t('Hayır'),
                 textAlign: TextAlign.center,
                 style: TextStyle(
                   color: _answers[questionId] == false

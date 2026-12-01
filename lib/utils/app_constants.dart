@@ -1,8 +1,8 @@
 class AppConstants {
   // API Base URL - Flask sunucunuzun adresi
-  //static const String baseUrl = 'http://192.168.74.11:1519/'; // Geliştirme için
-  static const String baseUrl = 'https://reevpoints.tr/';
-  //static const String baseUrl = 'http://192.168.74.11:1519/'; // Production için
+  //static const String baseUrl = 'http://192.168.88.165:1519/'; // Geliştirme için
+  //static const String baseUrl = 'http://192.168.74.11:1519/'; // Eski sunucu için
+  static const String baseUrl = 'https://reevpoints.tr/'; // Production için
 
   // API Endpoints
   static const String loginEndpoint = '/api/login';
@@ -19,6 +19,7 @@ class AppConstants {
   static const String transactionHistoryEndpoint = '/api/transaction-history';
   static const String purchaseHistoryEndpoint = '/api/purchase-history';
   static const String rateProductEndpoint = '/api/rate-product';
+  static const String topProductsEndpoint = '/api/top-products';
   static const String splashImageEndpoint = '/api/splash-image';
   static const String changePasswordEndpoint = '/api/change-password';
   static const String deleteAccountEndpoint = '/api/delete-account';
@@ -27,6 +28,9 @@ class AppConstants {
   static const String wheelStatusEndpoint = '/api/wheel/status';
   static const String wheelSpinEndpoint = '/api/wheel/spin';
   static const String wheelHistoryEndpoint = '/api/wheel/history';
+  static const String announcementsEndpoint = '/api/announcements';
+  static const String newsEndpoint = '/api/news';
+  static const String loginBackgroundEndpoint = '/api/login-background';
 
   // Storage Keys
   static const String tokenKey = 'auth_token';
@@ -54,7 +58,5 @@ class AppConstants {
   static const List<Map<String, String>> supportedLanguages = [
     {'code': 'tr', 'name': 'Türkçe', 'flag': '🇹🇷'},
     {'code': 'en', 'name': 'English', 'flag': '🇺🇸'},
-    {'code': 'ru', 'name': 'Русский', 'flag': '🇷🇺'},
-    {'code': 'de', 'name': 'Deutsch', 'flag': '🇩🇪'},
   ];
 }

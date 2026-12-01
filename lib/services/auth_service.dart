@@ -6,33 +6,37 @@ import '../utils/app_constants.dart';
 
 class AuthService extends ChangeNotifier {
   bool _isAuthenticated = false;
+  bool _isReady = false;
   Map<String, dynamic>? _user;
   String? _token;
-  
+
   bool get isAuthenticated => _isAuthenticated;
+  bool get isReady => _isReady;
   Map<String, dynamic>? get user => _user;
   String? get token => _token;
-  
+
   final ApiService _apiService = ApiService();
-  
+
   AuthService() {
     _loadAuthData();
   }
-  
+
   // Load saved authentication data
   Future<void> _loadAuthData() async {
     try {
       final prefs = await SharedPreferences.getInstance();
       _token = prefs.getString(AppConstants.tokenKey);
       final userData = prefs.getString(AppConstants.userKey);
-      
+
       if (_token != null && userData != null) {
         _user = json.decode(userData);
         _isAuthenticated = true;
-        notifyListeners();
       }
     } catch (e) {
       print('Error loading auth data: $e');
+    } finally {
+      _isReady = true;
+      notifyListeners();
     }
   }
   

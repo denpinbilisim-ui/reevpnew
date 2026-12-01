@@ -11,6 +11,35 @@
     <div class="row">
         <div class="col-md-4">
             <div class="card mb-4">
+                <div class="card-header bg-success text-white">
+                    <h5><i class="fas fa-bullhorn"></i> Kampanya Ayarları</h5>
+                </div>
+                <div class="card-body">
+                    <form id="campaignSettingsForm">
+                        <div class="mb-3">
+                            <label class="form-label">Aktif Kampanya</label>
+                            <select class="form-select" name="active_campaign">
+                                <option value="" {% if not active_wheel_campaign %}selected{% endif %}>Yok (normal çark)</option>
+                                {% for key, cfg in wheel_campaigns.items() %}
+                                <option value="{{ key }}" {% if active_wheel_campaign == key %}selected{% endif %}>{{ cfg.name }}</option>
+                                {% endfor %}
+                            </select>
+                            <div class="form-text">Aktifken çark yalnızca kampanya havuzunu kullanır ve çevirme için alışveriş hakkı gerekir.</div>
+                        </div>
+                        {% for key, cfg in wheel_campaigns.items() %}
+                        <div class="mb-3">
+                            <label class="form-label">{{ cfg.name }} Eşiği (TL)</label>
+                            <input type="number" class="form-control" name="threshold_{{ key }}" min="1" value="{{ wheel_thresholds[key] }}">
+                        </div>
+                        {% endfor %}
+                        <button type="submit" class="btn btn-success w-100">
+                            <i class="fas fa-save"></i> Ayarları Kaydet
+                        </button>
+                    </form>
+                </div>
+            </div>
+
+            <div class="card mb-4">
                 <div class="card-header bg-dark text-white">
                     <h5><i class="fas fa-dharmachakra"></i> Yeni Çark Ödülü</h5>
                 </div>
@@ -26,7 +55,9 @@
                             <select class="form-select" name="prize_type" id="prizeTypeSelect" onchange="togglePrizeTypeFields()">
                                 <option value="points">Oyun (Puan)</option>
                                 <option value="product">Ürün</option>
+                                <option value="gift">Hediye (serbest)</option>
                             </select>
+                            <div class="form-text">Hediye tipi menüde olmayan ürünler içindir (kupa, termos vb.); teslimat bilgisi istenebilir.</div>
                         </div>
 
                         <div class="mb-3" id="pointsField">
@@ -44,6 +75,35 @@
                             </select>
                         </div>
 
+                        <div class="mb-3">
+                            <label class="form-label">Stok</label>
+                            <input type="number" class="form-control" name="stock" min="0" placeholder="Boş = sınırsız">
+                            <div class="form-text">0 olunca ödül çarkta görünmez. Boş bırakılırsa sınırsızdır.</div>
+                        </div>
+
+                        <div class="mb-3">
+                            <label class="form-label">Müşteriden İstenen Bilgiler</label>
+                            <div class="d-flex flex-wrap gap-3">
+                                <div class="form-check">
+                                    <input class="form-check-input" type="checkbox" name="info_name" id="info_name">
+                                    <label class="form-check-label" for="info_name">Ad Soyad</label>
+                                </div>
+                                <div class="form-check">
+                                    <input class="form-check-input" type="checkbox" name="info_phone" id="info_phone">
+                                    <label class="form-check-label" for="info_phone">Telefon</label>
+                                </div>
+                                <div class="form-check">
+                                    <input class="form-check-input" type="checkbox" name="info_address" id="info_address">
+                                    <label class="form-check-label" for="info_address">Adres</label>
+                                </div>
+                                <div class="form-check">
+                                    <input class="form-check-input" type="checkbox" name="info_note" id="info_note">
+                                    <label class="form-check-label" for="info_note">Not (opsiyonel)</label>
+                                </div>
+                            </div>
+                            <div class="form-text">İşaretlenen bilgiler ödül kazanıldığında müşteriden istenir. Teslimat gerektirmeyen ödüller için boş bırakın.</div>
+                        </div>
+
                         <div class="row">
                             <div class="col-6">
                                 <div class="mb-3">
@@ -58,6 +118,17 @@
                                     <div class="form-text">Yüksek değer = daha sık çıkar</div>
                                 </div>
                             </div>
+                        </div>
+
+                        <div class="mb-3">
+                            <label class="form-label">Kampanya</label>
+                            <select class="form-select" name="campaign_key">
+                                <option value="">Normal çark</option>
+                                {% for key, cfg in wheel_campaigns.items() %}
+                                <option value="{{ key }}">{{ cfg.name }}</option>
+                                {% endfor %}
+                            </select>
+                            <div class="form-text">Kampanya seçilirse ödül yalnızca o kampanya aktifken çıkar.</div>
                         </div>
 
                         <div class="mb-3">
@@ -89,6 +160,8 @@
                                     <th>Ad</th>
                                     <th>Tip</th>
                                     <th>Değer</th>
+                                    <th>Stok</th>
+                                    <th>Kampanya</th>
                                     <th>Ağırlık</th>
                                     <th>Durum</th>
                                     <th>İşlemler</th>
@@ -102,6 +175,8 @@
                                     <td>
                                         {% if prize.prize_type == 'points' %}
                                             <span class="badge bg-info">Oyun (Puan)</span>
+                                        {% elif prize.prize_type == 'gift' %}
+                                            <span class="badge bg-success">Hediye</span>
                                         {% else %}
                                             <span class="badge bg-warning text-dark">Ürün</span>
                                         {% endif %}
@@ -109,8 +184,32 @@
                                     <td>
                                         {% if prize.prize_type == 'points' %}
                                             {{ prize.points_amount }} puan
+                                        {% elif prize.prize_type == 'gift' %}
+                                            <span class="badge bg-success">Hediye</span>
                                         {% else %}
                                             {{ prize.product.name if prize.product else '-' }}
+                                        {% endif %}
+                                        {% if prize.required_info_list() %}
+                                            <br><small class="text-muted">Bilgi: {{ prize.required_info_list()|join(', ') }}</small>
+                                        {% endif %}
+                                    </td>
+                                    <td>
+                                        {% if prize.stock is none %}
+                                            <span class="badge bg-secondary">Sınırsız</span>
+                                        {% elif prize.stock == 0 %}
+                                            <span class="badge bg-danger">Bitti</span>
+                                        {% else %}
+                                            {{ prize.stock }}
+                                        {% endif %}
+                                        <button class="btn btn-link btn-sm p-0 ms-1" onclick="editStock({{ prize.id }}, {{ prize.stock if prize.stock is not none else 'null' }})" title="Stoğu düzenle">
+                                            <i class="fas fa-edit"></i>
+                                        </button>
+                                    </td>
+                                    <td>
+                                        {% if prize.campaign_key and prize.campaign_key in wheel_campaigns %}
+                                            <span class="badge bg-success">{{ wheel_campaigns[prize.campaign_key].name }}</span>
+                                        {% else %}
+                                            <span class="badge bg-secondary">Normal</span>
                                         {% endif %}
                                     </td>
                                     <td>{{ prize.weight }}</td>
@@ -148,6 +247,34 @@
             </div>
 
             <div class="card mb-4">
+                <div class="card-header bg-warning text-dark d-flex justify-content-between align-items-center">
+                    <h5 class="mb-0"><i class="fas fa-truck"></i> Hediye Teslimatları</h5>
+                    <a href="/admin/wheel/deliveries/export" class="btn btn-sm btn-dark">
+                        <i class="fas fa-file-excel"></i> Excel'e Aktar
+                    </a>
+                </div>
+                <div class="card-body">
+                    <div class="table-responsive">
+                        <table class="table table-sm table-striped">
+                            <thead>
+                                <tr>
+                                    <th>Müşteri</th>
+                                    <th>Hediye</th>
+                                    <th>İletişim</th>
+                                    <th>Durum</th>
+                                    <th>Tarih</th>
+                                    <th>İşlem</th>
+                                </tr>
+                            </thead>
+                            <tbody id="deliveries-body">
+                                <tr><td colspan="6" class="text-center text-muted">Yükleniyor...</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+
+            <div class="card mb-4">
                 <div class="card-header bg-dark text-white">
                     <h5><i class="fas fa-history"></i> Son Çevirmeler</h5>
                 </div>
@@ -181,6 +308,31 @@
 </div>
 
 <script>
+document.getElementById('campaignSettingsForm').addEventListener('submit', function(e) {
+    e.preventDefault();
+
+    const formData = new FormData(this);
+
+    fetch('/admin/wheel/settings', {
+        method: 'POST',
+        credentials: 'same-origin',
+        body: formData
+    })
+    .then(response => response.json())
+    .then(data => {
+        if (data.success) {
+            alert(data.message);
+            location.reload();
+        } else {
+            alert('Hata: ' + data.error);
+        }
+    })
+    .catch(error => {
+        console.error('Campaign settings error:', error);
+        alert('Ayarlar kaydedilirken hata oluştu: ' + error.message);
+    });
+});
+
 function togglePrizeTypeFields() {
     const type = document.getElementById('prizeTypeSelect').value;
     document.getElementById('pointsField').classList.toggle('d-none', type !== 'points');
@@ -192,6 +344,13 @@ document.getElementById('createPrizeForm').addEventListener('submit', function(e
 
     const formData = new FormData(this);
     formData.set('is_active', document.getElementById('prizeIsActive').checked ? 'true' : 'false');
+
+    // İstenen bilgi alanlarını topla
+    const infoFields = [];
+    ['name', 'phone', 'address', 'note'].forEach(f => {
+        if (document.getElementById('info_' + f).checked) infoFields.push(f);
+    });
+    formData.set('required_info', infoFields.join(','));
 
     fetch('/admin/wheel/create_prize', {
         method: 'POST',
@@ -231,6 +390,84 @@ function togglePrize(prizeId) {
         .catch(error => alert('İşlem sırasında hata oluştu: ' + error.message));
     }
 }
+
+function editStock(prizeId, current) {
+    const input = prompt('Yeni stok miktarı (boş = sınırsız):', current === null ? '' : current);
+    if (input === null) return;
+    fetch(`/admin/wheel/prize/${prizeId}/stock`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ stock: input === '' ? null : parseInt(input, 10) })
+    })
+    .then(response => response.json())
+    .then(data => {
+        if (data.success) {
+            location.reload();
+        } else {
+            alert('Hata: ' + data.error);
+        }
+    })
+    .catch(error => alert('Stok güncellenirken hata oluştu: ' + error.message));
+}
+
+// Hediye teslimatları listesini yükle
+function loadDeliveries() {
+    fetch('/admin/wheel/deliveries', { credentials: 'same-origin' })
+    .then(response => response.json())
+    .then(data => {
+        const tbody = document.getElementById('deliveries-body');
+        if (!data.success || !data.deliveries || data.deliveries.length === 0) {
+            tbody.innerHTML = '<tr><td colspan="6" class="text-center text-muted">Bekleyen teslimat yok.</td></tr>';
+            return;
+        }
+        const statusLabels = {
+            'pending_info': '<span class="badge bg-danger">Bilgi Bekleniyor</span>',
+            'info_received': '<span class="badge bg-warning text-dark">Bilgi Alındı</span>',
+            'shipped': '<span class="badge bg-success">Gönderildi</span>'
+        };
+        tbody.innerHTML = data.deliveries.map(d => {
+            const info = d.delivery_info || {};
+            const contact = [
+                info.name, info.phone, info.address
+            ].filter(Boolean).join(' • ') || '-';
+            const shipBtn = d.delivery_status !== 'shipped'
+                ? `<button class="btn btn-success btn-sm" onclick="markShipped(${d.spin_id})"><i class="fas fa-check"></i> Gönderildi</button>`
+                : '';
+            return `<tr>
+                <td>${d.user_name}<br><small class="text-muted">${d.user_email}</small></td>
+                <td>${d.prize_name}<br><small class="text-muted">${d.prize_type === 'gift' ? 'Hediye' : 'Ürün'}</small></td>
+                <td><small>${contact}</small></td>
+                <td>${statusLabels[d.delivery_status] || d.delivery_status}</td>
+                <td><small>${d.spun_at || '-'}</small></td>
+                <td>${shipBtn}</td>
+            </tr>`;
+        }).join('');
+    })
+    .catch(() => {
+        document.getElementById('deliveries-body').innerHTML =
+            '<tr><td colspan="6" class="text-center text-muted">Liste yüklenemedi.</td></tr>';
+    });
+}
+
+function markShipped(spinId) {
+    if (!confirm('Bu hediye gönderildi olarak işaretlensin mi?')) return;
+    fetch(`/admin/wheel/spin/${spinId}/mark_shipped`, {
+        method: 'POST',
+        credentials: 'same-origin'
+    })
+    .then(response => response.json())
+    .then(data => {
+        if (data.success) {
+            loadDeliveries();
+        } else {
+            alert('Hata: ' + data.error);
+        }
+    })
+    .catch(error => alert('İşlem sırasında hata oluştu: ' + error.message));
+}
+
+document.addEventListener('DOMContentLoaded', loadDeliveries);
 
 function deletePrize(prizeId) {
     if (confirm('Bu ödülü silmek istediğinizden emin misiniz? Bu işlem geri alınamaz.')) {

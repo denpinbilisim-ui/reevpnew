@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../services/auth_service.dart';
+import '../services/locale_service.dart';
 import '../utils/app_theme.dart';
 import '../widgets/custom_text_field.dart';
 import '../widgets/custom_button.dart';
@@ -45,16 +46,18 @@ class _EmailVerificationScreenState extends State<EmailVerificationScreen> {
 
       if (success && mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('E-posta doğrulandı! Giriş yapabilirsiniz.'),
+          SnackBar(
+            content: Text(LocaleService.translate(
+                'E-posta doğrulandı! Giriş yapabilirsiniz.')),
             backgroundColor: Colors.green,
           ),
         );
         Navigator.of(context).pushReplacementNamed('/login');
       } else if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Doğrulama kodu hatalı. Lütfen tekrar deneyin.'),
+          SnackBar(
+            content: Text(LocaleService.translate(
+                'Doğrulama kodu hatalı. Lütfen tekrar deneyin.')),
             backgroundColor: Colors.red,
           ),
         );
@@ -63,7 +66,8 @@ class _EmailVerificationScreenState extends State<EmailVerificationScreen> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Hata: $e'),
+            content: Text(LocaleService.translate('Hata: {error}',
+                {'error': '$e'})),
             backgroundColor: Colors.red,
           ),
         );
@@ -84,15 +88,16 @@ class _EmailVerificationScreenState extends State<EmailVerificationScreen> {
 
       if (success && mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Doğrulama kodu tekrar gönderildi.'),
+          SnackBar(
+            content: Text(LocaleService.translate('Doğrulama kodu tekrar gönderildi.')),
             backgroundColor: Colors.green,
           ),
         );
       } else if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Kod gönderilemedi. Lütfen tekrar deneyin.'),
+          SnackBar(
+            content: Text(LocaleService.translate(
+                'Kod gönderilemedi. Lütfen tekrar deneyin.')),
             backgroundColor: Colors.red,
           ),
         );
@@ -101,7 +106,8 @@ class _EmailVerificationScreenState extends State<EmailVerificationScreen> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Hata: $e'),
+            content: Text(LocaleService.translate('Hata: {error}',
+                {'error': '$e'})),
             backgroundColor: Colors.red,
           ),
         );
@@ -154,14 +160,14 @@ class _EmailVerificationScreenState extends State<EmailVerificationScreen> {
                       const SizedBox(height: 20),
                       
                       Text(
-                        'E-posta Doğrulama',
+                        context.t('E-posta Doğrulama'),
                         style: Theme.of(context).textTheme.headlineMedium,
                       ),
-                      
+
                       const SizedBox(height: 8),
-                      
+
                       Text(
-                        'E-posta adresinize gönderilen\ndoğrulama kodunu girin',
+                        context.t('E-posta adresinize gönderilen\ndoğrulama kodunu girin'),
                         textAlign: TextAlign.center,
                         style: Theme.of(context).textTheme.titleLarge?.copyWith(
                           color: Colors.black54,
@@ -202,26 +208,26 @@ class _EmailVerificationScreenState extends State<EmailVerificationScreen> {
                       children: [
                         CustomTextField(
                           controller: _codeController,
-                          label: 'Doğrulama Kodu',
+                          label: context.t('Doğrulama Kodu'),
                           prefixIcon: Icons.security,
                           keyboardType: TextInputType.number,
                           textAlign: TextAlign.center,
                           maxLength: 6,
                           validator: (value) {
                             if (value == null || value.isEmpty) {
-                              return 'Doğrulama kodu gerekli';
+                              return LocaleService.translate('Doğrulama kodu gerekli');
                             }
                             if (value.length != 6) {
-                              return 'Doğrulama kodu 6 haneli olmalı';
+                              return LocaleService.translate('Doğrulama kodu 6 haneli olmalı');
                             }
                             return null;
                           },
                         ),
-                        
+
                         const SizedBox(height: 30),
-                        
+
                         CustomButton(
-                          text: 'Doğrula',
+                          text: context.t('Doğrula'),
                           onPressed: _isLoading ? null : _verifyEmail,
                           isLoading: _isLoading,
                         ),
@@ -242,9 +248,9 @@ class _EmailVerificationScreenState extends State<EmailVerificationScreen> {
                                     ),
                                   ),
                                 )
-                              : const Text(
-                                  'Kodu Tekrar Gönder',
-                                  style: TextStyle(
+                              : Text(
+                                  context.t('Kodu Tekrar Gönder'),
+                                  style: const TextStyle(
                                     color: AppTheme.primaryColor,
                                     fontWeight: FontWeight.w600,
                                   ),
@@ -256,9 +262,9 @@ class _EmailVerificationScreenState extends State<EmailVerificationScreen> {
                         // Back to Login
                         TextButton(
                           onPressed: () => Navigator.of(context).pushReplacementNamed('/login'),
-                          child: const Text(
-                            'Giriş Sayfasına Dön',
-                            style: TextStyle(
+                          child: Text(
+                            context.t('Giriş Sayfasına Dön'),
+                            style: const TextStyle(
                               color: Colors.grey,
                               fontWeight: FontWeight.w500,
                             ),

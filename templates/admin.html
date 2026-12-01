@@ -72,6 +72,12 @@
         <a class="sidebar-link" href="{{ url_for('admin_surveys') }}">
             <i class="fas fa-poll"></i> Anket Yönetimi
         </a>
+        <a class="sidebar-link" href="{{ url_for('admin_announcements') }}">
+            <i class="fas fa-bullhorn"></i> Duyurular
+        </a>
+        <a class="sidebar-link" href="{{ url_for('admin_news') }}">
+            <i class="fas fa-newspaper"></i> Haberler
+        </a>
     </div>
     <div class="admin-content">
     <div class="row">
@@ -216,9 +222,26 @@
                     </form>
                     
                     <div id="splashResult" class="mt-3" style="display: none;"></div>
+
+                    <hr class="my-3">
+
+                    <form id="splashDurationForm">
+                        <div class="mb-2">
+                            <label for="splashDuration" class="form-label">Splash Ekranı Süresi (saniye)</label>
+                            <div class="input-group">
+                                <input type="number" class="form-control" id="splashDuration" name="duration"
+                                       step="0.5" min="0.5" max="60" value="{{ splash_duration_seconds }}" required>
+                                <button type="submit" class="btn btn-outline-primary">
+                                    <i class="fas fa-save"></i> Kaydet
+                                </button>
+                            </div>
+                            <div class="form-text">Uygulama açılışında splash ekranının görünme süresi (0.5 - 60 saniye)</div>
+                        </div>
+                    </form>
+                    <div id="splashDurationResult" class="mt-2" style="display: none;"></div>
                 </div>
             </div>
-            
+
             <div class="card mb-4" data-section="settings">
                 <div class="card-header">
                     <h5><i class="fas fa-mobile-alt"></i> App Icon</h5>
@@ -311,7 +334,59 @@
                     <div id="loginLogoResult" class="mt-3" style="display: none;"></div>
                 </div>
             </div>
-            
+
+            <div class="card mb-4" data-section="settings">
+                <div class="card-header">
+                    <h5><i class="fas fa-image"></i> Login Ekranı Arka Planı</h5>
+                </div>
+                <div class="card-body">
+                    {% set lb_ext = current_login_background.value.rsplit('.', 1)[1].lower() if current_login_background and current_login_background.value and '.' in current_login_background.value else '' %}
+                    {% set lb_is_video = lb_ext in ['mp4', 'webm', 'mov', 'm4v'] %}
+                    {% if current_login_background and current_login_background.value %}
+                        <div class="text-center mb-3">
+                            {% if lb_is_video %}
+                                <video src="{{ url_for('static', filename='uploads/' + current_login_background.value) }}"
+                                       autoplay muted loop playsinline
+                                       style="max-height: 180px; max-width: 100%; border-radius: 10px; box-shadow: 0 2px 8px rgba(0,0,0,0.1);"></video>
+                                <p class="text-muted mt-2">Mevcut Arka Plan (Video)</p>
+                            {% else %}
+                                <img src="{{ url_for('static', filename='uploads/' + current_login_background.value) }}"
+                                     alt="Mevcut Arka Plan"
+                                     class="img-fluid"
+                                     style="max-height: 180px; border-radius: 10px; box-shadow: 0 2px 8px rgba(0,0,0,0.1);">
+                                <p class="text-muted mt-2">Mevcut Arka Plan (Resim)</p>
+                            {% endif %}
+                            <button type="button" class="btn btn-outline-danger btn-sm mt-2" id="deleteLoginBgBtn">
+                                <i class="fas fa-trash"></i> Kaldır (Varsayılan Videoya Dön)
+                            </button>
+                        </div>
+                    {% else %}
+                        <div class="text-center mb-3">
+                            <i class="fas fa-film fa-3x text-muted"></i>
+                            <p class="text-muted mt-2">Özel arka plan yok - uygulamadaki varsayılan video kullanılıyor</p>
+                        </div>
+                    {% endif %}
+
+                    <form id="loginBgForm" enctype="multipart/form-data">
+                        <div class="mb-3">
+                            <label for="loginBgFile" class="form-label">Yeni Arka Plan Yükle (Resim veya Video)</label>
+                            <input type="file" class="form-control" id="loginBgFile" name="login_background" accept="image/*,video/*" required>
+                            <div class="form-text">
+                                <strong>Desteklenen:</strong> PNG, JPG, GIF, WEBP (resim) ve MP4, WEBM, MOV, M4V (video). Maksimum 100MB.<br>
+                                <small class="text-info">
+                                    <i class="fas fa-info-circle"></i> Mobil uygulamanın giriş ekranı arka planı olarak kullanılacak. Video sessiz ve döngüsel oynatılır.
+                                </small>
+                            </div>
+                        </div>
+                        <button type="submit" class="btn btn-primary w-100">
+                            <i class="fas fa-upload"></i> Arka Plan Yükle
+                        </button>
+                    </form>
+
+                    <div id="loginBgResult" class="mt-3" style="display: none;"></div>
+                </div>
+            </div>
+
             <div class="card mb-4" data-section="settings">
                 <div class="card-header">
                     <h5><i class="fas fa-mobile-alt"></i> Uygulama Mağaza Linkleri</h5>
@@ -508,7 +583,7 @@
                         <!-- Kampanya Ürünleri Seçimi -->
                         <div class="mb-3 mt-3">
                             <label class="form-label">Kampanya Ürünleri</label>
-                            <small class="text-muted d-block mb-2">Bu kampanyada indirimli olacak ürünleri seçin</small>
+                            <small class="text-muted d-block mb-2">Bu kampanyada indirimli veya ücretsiz verilecek ürünleri seçin. Birden çok ürün seçerseniz müşteri QR oluştururken birini seçer.</small>
                             <div class="form-check">
                                 <input class="form-check-input" type="checkbox" id="select_all_products">
                                 <label class="form-check-label fw-bold" for="select_all_products">
@@ -542,6 +617,7 @@
                                             <select class="form-select discount-type" id="discount_type_{{ product.id }}" disabled>
                                                 <option value="percentage">%</option>
                                                 <option value="fixed">TL</option>
+                                                <option value="free">Ücretsiz</option>
                                             </select>
                                         </div>
                                     </div>
@@ -558,6 +634,26 @@
                                     </div>
                                 </div>
                                 {% endfor %}
+                            </div>
+                        </div>
+                        
+                        <!-- Kampanya Koşulu -->
+                        <div class="mb-3 mt-3">
+                            <label for="campaign_condition" class="form-label">Kampanya Koşulu</label>
+                            <div class="row">
+                                <div class="col-6">
+                                    <select class="form-select" id="campaign_condition">
+                                        <option value="none">Koşulsuz (QR okutulunca verilir)</option>
+                                        <option value="min_purchase">Minimum alışveriş tutarı</option>
+                                    </select>
+                                </div>
+                                <div class="col-6" id="min-purchase-wrapper" style="display: none;">
+                                    <div class="input-group">
+                                        <input type="number" class="form-control" id="min_purchase_amount" min="1" step="0.01" placeholder="Tutar">
+                                        <span class="input-group-text">TL</span>
+                                    </div>
+                                    <small class="text-muted">Şube, QR okutulunca alışveriş tutarını girer; bu tutarın altındaysa kampanya verilmez</small>
+                                </div>
                             </div>
                         </div>
                         
@@ -913,6 +1009,9 @@
                         </a>
                         <a href="{{ url_for('admin_send_message') }}" class="btn btn-warning">
                             <i class="fas fa-paper-plane"></i> Müşterilere Mesaj Gönder
+                        </a>
+                        <a href="{{ url_for('admin_announcements') }}" class="btn btn-danger">
+                            <i class="fas fa-bullhorn"></i> Duyuru Yayınla
                         </a>
                         <button class="btn btn-outline-info" onclick="showQuickReport('daily')">
                             <i class="fas fa-calendar-day"></i> Günlük Özet
@@ -1884,17 +1983,38 @@ document.getElementById('select_all_products').addEventListener('change', functi
     const discountTypes = document.querySelectorAll('.discount-type');
     
     checkboxes.forEach((checkbox, index) => {
+        const isFree = discountTypes[index].value === 'free';
         checkbox.checked = this.checked;
-        discountInputs[index].disabled = !this.checked;
+        discountInputs[index].disabled = !this.checked || isFree;
         discountTypes[index].disabled = !this.checked;
         
-        if (this.checked) {
+        if (this.checked && !isFree) {
             discountInputs[index].value = '10'; // Varsayılan %10 indirim
         } else {
             discountInputs[index].value = '';
         }
     });
 });
+
+// Ücretsiz seçilince indirim miktarı girilmez
+document.querySelectorAll('.discount-type').forEach(select => {
+    select.addEventListener('change', function() {
+        const discountInput = document.getElementById(this.id.replace('discount_type_', 'discount_'));
+        const isFree = this.value === 'free';
+        discountInput.disabled = isFree;
+        discountInput.value = isFree ? '' : (discountInput.value || '10');
+    });
+});
+
+// Kampanya koşulu: minimum alışveriş tutarı alanını göster/gizle
+document.getElementById('campaign_condition').addEventListener('change', function() {
+    document.getElementById('min-purchase-wrapper').style.display = this.value === 'min_purchase' ? 'block' : 'none';
+});
+
+function getCampaignMinPurchase() {
+    if (document.getElementById('campaign_condition').value !== 'min_purchase') return '';
+    return document.getElementById('min_purchase_amount').value;
+}
 
 // Ürün seçimi değiştiğinde indirim alanlarını aktif/pasif yap
 document.querySelectorAll('.product-checkbox').forEach(checkbox => {
@@ -1903,10 +2023,11 @@ document.querySelectorAll('.product-checkbox').forEach(checkbox => {
         const discountInput = document.getElementById(`discount_${productId}`);
         const discountType = document.getElementById(`discount_type_${productId}`);
         
-        discountInput.disabled = !this.checked;
+        const isFree = discountType.value === 'free';
+        discountInput.disabled = !this.checked || isFree;
         discountType.disabled = !this.checked;
         
-        if (this.checked && !discountInput.value) {
+        if (this.checked && !discountInput.value && !isFree) {
             discountInput.value = '10'; // Varsayılan %10 indirim
         } else if (!this.checked) {
             discountInput.value = '';
@@ -1944,7 +2065,13 @@ document.getElementById('campaign-form').addEventListener('submit', function(e) 
         const discount = document.getElementById(`discount_${productId}`).value;
         const discountType = document.getElementById(`discount_type_${productId}`).value;
         
-        if (discount && discount > 0) {
+        if (discountType === 'free') {
+            selectedProducts.push({
+                product_id: parseInt(productId),
+                discount: 0,
+                discount_type: 'free'
+            });
+        } else if (discount && discount > 0) {
             selectedProducts.push({
                 product_id: parseInt(productId),
                 discount: parseFloat(discount),
@@ -1953,6 +2080,14 @@ document.getElementById('campaign-form').addEventListener('submit', function(e) 
         }
     });
     formData.append('products', JSON.stringify(selectedProducts));
+    
+    // Kampanya koşulunu ekle
+    const minPurchase = getCampaignMinPurchase();
+    if (document.getElementById('campaign_condition').value === 'min_purchase' && !(parseFloat(minPurchase) > 0)) {
+        alert('Minimum alışveriş tutarını girin.');
+        return;
+    }
+    formData.append('min_purchase_amount', minPurchase);
     
     // QR kod ayarlarını ekle
     formData.append('qr_enabled', document.getElementById('qr_enabled').checked);
@@ -1979,6 +2114,8 @@ document.getElementById('campaign-form').addEventListener('submit', function(e) 
                 </div>
             `;
             document.getElementById('campaign-form').reset();
+            document.getElementById('min-purchase-wrapper').style.display = 'none';
+            document.querySelectorAll('.discount-input, .discount-type').forEach(el => el.disabled = true);
         } else {
             resultDiv.innerHTML = `
                 <div class="alert alert-danger">
@@ -2276,6 +2413,11 @@ function editCampaign(campaignId) {
         document.getElementById('start_date').value = data.start_date;
         document.getElementById('end_date').value = data.end_date;
         
+        // Kampanya koşulunu doldur
+        document.getElementById('campaign_condition').value = data.min_purchase_amount ? 'min_purchase' : 'none';
+        document.getElementById('min_purchase_amount').value = data.min_purchase_amount || '';
+        document.getElementById('min-purchase-wrapper').style.display = data.min_purchase_amount ? 'block' : 'none';
+        
         // Şube seçimlerini işaretle
         document.querySelectorAll('.branch-checkbox').forEach(checkbox => {
             checkbox.checked = data.branches.includes(parseInt(checkbox.value));
@@ -2362,6 +2504,7 @@ function updateCampaign(campaignId) {
     formData.append('description', document.getElementById('campaign_description').value);
     formData.append('start_date', document.getElementById('start_date').value);
     formData.append('end_date', document.getElementById('end_date').value);
+    formData.append('min_purchase_amount', getCampaignMinPurchase());
     
     const imageFile = document.getElementById('campaign_image').files[0];
     if (imageFile) {
@@ -2580,6 +2723,56 @@ document.getElementById('splashForm').addEventListener('submit', function(e) {
     });
 });
 
+// Splash süresi kaydetme
+document.getElementById('splashDurationForm').addEventListener('submit', function(e) {
+    e.preventDefault();
+
+    const formData = new FormData();
+    formData.append('duration', document.getElementById('splashDuration').value);
+
+    const submitBtn = this.querySelector('button[type="submit"]');
+    const originalText = submitBtn.innerHTML;
+    submitBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Kaydediliyor...';
+    submitBtn.disabled = true;
+
+    fetch('/admin/splash_duration', {
+        method: 'POST',
+        body: formData,
+        credentials: 'same-origin'
+    })
+    .then(response => response.json())
+    .then(data => {
+        const resultDiv = document.getElementById('splashDurationResult');
+        if (data.success) {
+            resultDiv.innerHTML = `
+                <div class="alert alert-success py-2 mb-0">
+                    <i class="fas fa-check-circle"></i> ${data.message}
+                </div>
+            `;
+        } else {
+            resultDiv.innerHTML = `
+                <div class="alert alert-danger py-2 mb-0">
+                    <i class="fas fa-exclamation-triangle"></i> Hata: ${data.error}
+                </div>
+            `;
+        }
+        resultDiv.style.display = 'block';
+    })
+    .catch(error => {
+        const resultDiv = document.getElementById('splashDurationResult');
+        resultDiv.innerHTML = `
+            <div class="alert alert-danger py-2 mb-0">
+                <i class="fas fa-exclamation-triangle"></i> Kayıt sırasında hata oluştu!
+            </div>
+        `;
+        resultDiv.style.display = 'block';
+    })
+    .finally(() => {
+        submitBtn.innerHTML = originalText;
+        submitBtn.disabled = false;
+    });
+});
+
 // App Icon yükleme
 document.getElementById('appIconForm').addEventListener('submit', function(e) {
     e.preventDefault();
@@ -2755,6 +2948,112 @@ function uploadLoginLogo(formData) {
     .finally(() => {
         submitBtn.innerHTML = originalText;
         submitBtn.disabled = false;
+    });
+}
+
+// Login Arka Planı Yükleme
+document.getElementById('loginBgForm').addEventListener('submit', function(e) {
+    e.preventDefault();
+
+    const file = document.getElementById('loginBgFile').files[0];
+    if (!file) {
+        alert('Lütfen bir dosya seçin.');
+        return;
+    }
+
+    // Dosya boyutu kontrolü (100MB)
+    if (file.size > 100 * 1024 * 1024) {
+        alert('Dosya boyutu 100MB\'dan küçük olmalıdır.');
+        return;
+    }
+
+    const allowedTypes = ['image/png', 'image/jpeg', 'image/jpg', 'image/gif', 'image/webp',
+                          'video/mp4', 'video/webm', 'video/quicktime'];
+    if (!allowedTypes.includes(file.type)) {
+        alert('Desteklenmeyen format. PNG, JPG, GIF, WEBP, MP4, WEBM, MOV dosyaları desteklenir.');
+        return;
+    }
+
+    const formData = new FormData();
+    formData.append('login_background', file);
+
+    const submitBtn = this.querySelector('button[type="submit"]');
+    const originalText = submitBtn.innerHTML;
+    submitBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Yükleniyor...';
+    submitBtn.disabled = true;
+
+    fetch('/admin/upload_login_background', {
+        method: 'POST',
+        body: formData,
+        credentials: 'same-origin'
+    })
+    .then(response => response.json())
+    .then(data => {
+        const resultDiv = document.getElementById('loginBgResult');
+        if (data.success) {
+            resultDiv.innerHTML = `
+                <div class="alert alert-success">
+                    <i class="fas fa-check-circle"></i> ${data.message}
+                    <br><small>Mobil uygulamanın giriş ekranı arka planı güncellendi.</small>
+                </div>
+            `;
+            resultDiv.style.display = 'block';
+            setTimeout(() => { location.reload(); }, 2000);
+        } else {
+            resultDiv.innerHTML = `
+                <div class="alert alert-danger">
+                    <i class="fas fa-exclamation-triangle"></i> ${data.error}
+                </div>
+            `;
+            resultDiv.style.display = 'block';
+        }
+    })
+    .catch(error => {
+        console.error('Error:', error);
+        const resultDiv = document.getElementById('loginBgResult');
+        resultDiv.innerHTML = `
+            <div class="alert alert-danger">
+                <i class="fas fa-exclamation-triangle"></i> Yükleme sırasında bir hata oluştu.
+            </div>
+        `;
+        resultDiv.style.display = 'block';
+    })
+    .finally(() => {
+        submitBtn.innerHTML = originalText;
+        submitBtn.disabled = false;
+    });
+});
+
+// Login Arka Planı Kaldırma
+const deleteLoginBgBtn = document.getElementById('deleteLoginBgBtn');
+if (deleteLoginBgBtn) {
+    deleteLoginBgBtn.addEventListener('click', function() {
+        if (!confirm('Özel arka plan kaldırılsın mı? Uygulama varsayılan videoya dönecek.')) return;
+
+        const originalText = this.innerHTML;
+        this.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Kaldırılıyor...';
+        this.disabled = true;
+
+        fetch('/admin/delete_login_background', {
+            method: 'POST',
+            credentials: 'same-origin'
+        })
+        .then(response => response.json())
+        .then(data => {
+            if (data.success) {
+                location.reload();
+            } else {
+                alert('Hata: ' + (data.error || 'Bilinmeyen hata'));
+                this.innerHTML = originalText;
+                this.disabled = false;
+            }
+        })
+        .catch(error => {
+            console.error('Error:', error);
+            alert('Kaldırma sırasında bir hata oluştu.');
+            this.innerHTML = originalText;
+            this.disabled = false;
+        });
     });
 }
 

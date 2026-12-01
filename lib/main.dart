@@ -10,6 +10,7 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'services/auth_service.dart';
 import 'services/api_service.dart';
 import 'services/notification_service.dart';
+import 'services/locale_service.dart';
 import 'screens/splash_screen.dart';
 import 'screens/login_screen.dart';
 import 'screens/register_screen.dart';
@@ -60,13 +61,61 @@ class ReevPointsApp extends StatelessWidget {
         ChangeNotifierProvider(create: (_) => AuthService()),
         Provider(create: (_) => ApiService()),
         Provider(create: (_) => NotificationService()),
+        ChangeNotifierProvider(create: (_) => LocaleService()),
       ],
-      child: MaterialApp(
+      child: const _AppShell(),
+    );
+  }
+}
+
+/// Uygulama açılışında oturum durumunun yüklenmesini bekleyip
+/// splash ekranı göstermeden doğrudan ilgili sayfaya yönlendirir.
+class StartupGate extends StatelessWidget {
+  const StartupGate({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final authService = context.watch<AuthService>();
+
+    if (!authService.isReady) {
+      return Scaffold(
+        body: Container(
+          decoration: AppTheme.backgroundDecoration,
+          child: const Center(
+            child: CircularProgressIndicator(
+              valueColor: AlwaysStoppedAnimation<Color>(AppTheme.primaryColor),
+            ),
+          ),
+        ),
+      );
+    }
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!context.mounted) return;
+      Navigator.of(context).pushReplacementNamed(
+        authService.isAuthenticated && authService.user != null
+            ? '/dashboard'
+            : '/login',
+      );
+    });
+
+    return const Scaffold(body: SizedBox.shrink());
+  }
+}
+
+class _AppShell extends StatelessWidget {
+  const _AppShell();
+
+  @override
+  Widget build(BuildContext context) {
+    final locale = context.watch<LocaleService>().locale;
+    return MaterialApp(
         title: 'REEV POINTS',
         debugShowCheckedModeBanner: false,
         theme: AppTheme.lightTheme,
-        initialRoute: '/splash',
+        initialRoute: '/startup',
         routes: {
+          '/startup': (context) => const StartupGate(),
           '/splash': (context) => const SplashScreen(),
           '/login': (context) => const LoginScreen(),
           '/register': (context) => const RegisterScreen(),
@@ -93,7 +142,7 @@ class ReevPointsApp extends StatelessWidget {
           }
           return null;
         },
-        locale: const Locale('tr', 'TR'),
+        locale: locale,
         localizationsDelegates: const [
           GlobalMaterialLocalizations.delegate,
           GlobalWidgetsLocalizations.delegate,
@@ -102,10 +151,7 @@ class ReevPointsApp extends StatelessWidget {
         supportedLocales: const [
           Locale('tr', 'TR'),
           Locale('en', 'US'),
-          Locale('ru', 'RU'),
-          Locale('de', 'DE'),
         ],
-      ),
     );
   }
 }

@@ -1,0 +1,177 @@
+{% extends "base.html" %}
+
+{% block title %}Duyuru Yönetimi - Admin Panel{% endblock %}
+
+{% block content %}
+<div class="container mt-4">
+    <div class="row">
+        <div class="col-md-5">
+            <div class="card mb-4">
+                <div class="card-header bg-dark text-white">
+                    <h5><i class="fas fa-bullhorn"></i> Yeni Duyuru</h5>
+                </div>
+                <div class="card-body">
+                    <form method="POST" action="{{ url_for('admin_announcements') }}" enctype="multipart/form-data">
+                        <div class="mb-3">
+                            <label class="form-label">Başlık</label>
+                            <input type="text" class="form-control" name="title" maxlength="200" required
+                                   placeholder="Örn: Yeni Yılbaşı Kampanyası!">
+                        </div>
+
+                        <div class="mb-3">
+                            <label class="form-label">İçerik</label>
+                            <textarea class="form-control" name="body" rows="4" required
+                                      placeholder="Kullanıcılara gösterilecek mesaj..."></textarea>
+                        </div>
+
+                        <div class="mb-3">
+                            <label class="form-label">Görsel (opsiyonel)</label>
+                            <input type="file" class="form-control" name="image" accept="image/*">
+                            <div class="form-text">PNG, JPG veya GIF. Önerilen boyut: 800x400px</div>
+                        </div>
+
+                        <div class="mb-3">
+                            <label class="form-label">Tıklayınca Ne Olsun?</label>
+                            <select class="form-select" name="action_type" id="actionTypeSelect" onchange="toggleActionValue()">
+                                <option value="none">Hiçbir şey (sadece kapat)</option>
+                                <option value="page">Uygulama içi sayfaya git</option>
+                                <option value="url">Web sitesine git</option>
+                            </select>
+                        </div>
+
+                        <div class="mb-3" id="pageValueGroup" style="display:none;">
+                            <label class="form-label">Sayfa Seçin</label>
+                            <select class="form-select" id="pageValueSelect">
+                                {% for route, label in announcement_pages.items() %}
+                                <option value="{{ route }}">{{ label }}</option>
+                                {% endfor %}
+                            </select>
+                        </div>
+
+                        <div class="mb-3" id="urlValueGroup" style="display:none;">
+                            <label class="form-label">Web Adresi</label>
+                            <input type="url" class="form-control" id="urlValueInput" placeholder="https://ornek.com/sayfa">
+                            <input type="hidden" name="action_value" id="actionValueHidden">
+                            <div class="form-text">Kullanıcı tıkladığında bu adres tarayıcıda açılır.</div>
+                        </div>
+
+                        <div class="mb-3 form-check">
+                            <input type="checkbox" class="form-check-input" name="is_active" id="isActive" checked>
+                            <label class="form-check-label" for="isActive">Hemen aktif et</label>
+                        </div>
+
+                        <button type="submit" class="btn btn-primary w-100">
+                            <i class="fas fa-paper-plane"></i> Duyuruyu Yayınla
+                        </button>
+                    </form>
+                </div>
+            </div>
+        </div>
+
+        <div class="col-md-7">
+            <div class="card">
+                <div class="card-header bg-secondary text-white">
+                    <h5><i class="fas fa-list"></i> Mevcut Duyurular</h5>
+                </div>
+                <div class="card-body">
+                    {% if announcements %}
+                        {% for a in announcements %}
+                        <div class="border rounded p-3 mb-3">
+                            <div class="d-flex justify-content-between align-items-start">
+                                <div class="flex-grow-1">
+                                    <h6 class="mb-1">
+                                        {% if a.is_active %}
+                                            <span class="badge bg-success me-1">Aktif</span>
+                                        {% else %}
+                                            <span class="badge bg-secondary me-1">Pasif</span>
+                                        {% endif %}
+                                        {{ a.title }}
+                                    </h6>
+                                    <p class="text-muted mb-1" style="font-size: 0.9rem;">{{ a.body[:120] }}{% if a.body|length > 120 %}...{% endif %}</p>
+                                    <small class="text-muted">
+                                        <i class="fas fa-calendar"></i> {{ a.created_at.strftime('%d.%m.%Y %H:%M') }}
+                                        {% if a.image_filename %} | <i class="fas fa-image"></i> Görsel var{% endif %}
+                                        {% if a.action_type == 'page' %} | <i class="fas fa-link"></i> Sayfa: {{ announcement_pages.get(a.action_value, a.action_value) }}
+                                        {% elif a.action_type == 'url' %} | <i class="fas fa-external-link-alt"></i> {{ a.action_value[:40] }}{% endif %}
+                                    </small>
+                                </div>
+                                <div class="ms-2">
+                                    <button class="btn btn-sm btn-outline-{{ 'warning' if a.is_active else 'success' }}"
+                                            onclick="toggleAnnouncement({{ a.id }}, this)">
+                                        <i class="fas fa-{{ 'pause' if a.is_active else 'play' }}"></i>
+                                    </button>
+                                    <button class="btn btn-sm btn-outline-danger"
+                                            onclick="deleteAnnouncement({{ a.id }}, '{{ a.title|e }}')">
+                                        <i class="fas fa-trash"></i>
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+                        {% endfor %}
+                    {% else %}
+                        <p class="text-muted text-center">Henüz duyuru oluşturulmamış.</p>
+                    {% endif %}
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+function toggleActionValue() {
+    const type = document.getElementById('actionTypeSelect').value;
+    document.getElementById('pageValueGroup').style.display = type === 'page' ? 'block' : 'none';
+    document.getElementById('urlValueGroup').style.display = type === 'url' ? 'block' : 'none';
+}
+
+document.addEventListener('DOMContentLoaded', function() {
+    const form = document.querySelector('form');
+    form.addEventListener('submit', function(e) {
+        const type = document.getElementById('actionTypeSelect').value;
+        const hidden = document.getElementById('actionValueHidden');
+        if (type === 'page') {
+            hidden.value = document.getElementById('pageValueSelect').value;
+        } else if (type === 'url') {
+            hidden.value = document.getElementById('urlValueInput').value.trim();
+        } else {
+            hidden.value = '';
+        }
+    });
+});
+
+function toggleAnnouncement(id, btn) {
+    fetch('/admin/announcements/' + id + '/toggle', {
+        method: 'POST',
+        credentials: 'same-origin'
+    })
+    .then(r => r.json())
+    .then(data => {
+        if (data.success) {
+            location.reload();
+        } else {
+            alert('Hata: ' + data.error);
+        }
+    })
+    .catch(() => alert('Bağlantı hatası'));
+}
+
+function deleteAnnouncement(id, title) {
+    if (!confirm('"' + title + '" duyurusu silinsin mi?')) return;
+    fetch('/admin/announcements/' + id + '/delete', {
+        method: 'POST',
+        credentials: 'same-origin'
+    })
+    .then(r => r.json())
+    .then(data => {
+        if (data.success) {
+            location.reload();
+        } else {
+            alert('Hata: ' + data.error);
+        }
+    })
+    .catch(() => alert('Bağlantı hatası'));
+}
+</script>
+{% endblock %}

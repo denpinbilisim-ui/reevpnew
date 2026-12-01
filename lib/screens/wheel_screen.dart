@@ -5,9 +5,11 @@ import 'package:provider/provider.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import '../services/auth_service.dart';
 import '../services/api_service.dart';
+import '../services/locale_service.dart';
 import '../utils/app_theme.dart';
+import '../widgets/app_bottom_nav.dart';
+import '../widgets/qr_fab.dart';
 import '../widgets/custom_button.dart';
-import 'branches_screen.dart';
 
 class WheelScreen extends StatefulWidget {
   const WheelScreen({super.key});
@@ -21,6 +23,9 @@ class _WheelScreenState extends State<WheelScreen>
   bool _isLoading = true;
   bool _isSpinning = false;
   bool _canSpin = false;
+  bool _requiresGrant = false;
+  int _grantCount = 0;
+  Map<String, dynamic>? _campaign;
   String? _nextSpinAt;
   Map<String, dynamic>? _lastPrize;
   List<dynamic> _prizes = [];
@@ -56,6 +61,9 @@ class _WheelScreenState extends State<WheelScreen>
       if (mounted) {
         setState(() {
           _canSpin = response['can_spin'] == true;
+          _requiresGrant = response['requires_grant'] == true;
+          _grantCount = response['grant_count'] ?? 0;
+          _campaign = response['campaign'];
           _nextSpinAt = response['next_spin_at'];
           _lastPrize = response['last_prize'];
           _prizes = response['prizes'] ?? [];
@@ -67,7 +75,9 @@ class _WheelScreenState extends State<WheelScreen>
       if (mounted) {
         setState(() => _isLoading = false);
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Çark durumu yüklenemedi: $e')),
+          SnackBar(
+              content: Text(LocaleService.translate(
+                  'Çark durumu yüklenemedi: {error}', {'error': '$e'}))),
         );
       }
     }
@@ -117,13 +127,17 @@ class _WheelScreenState extends State<WheelScreen>
           if (status == AnimationStatus.completed) {
             setState(() {
               _isSpinning = false;
-              _canSpin = false;
+              _canSpin = response['can_spin'] == true;
+              _grantCount = response['grant_count'] ?? _grantCount;
               _nextSpinAt = response['next_spin_at'];
             });
             _showPrizeDialog(
               prize,
               response['remaining_points'],
               response['redemption'],
+              spinId: response['spin_id'],
+              needsInfo: response['needs_info'] == true,
+              requiredInfo: List<dynamic>.from(response['required_info'] ?? []),
             );
           }
         });
@@ -133,7 +147,9 @@ class _WheelScreenState extends State<WheelScreen>
         if (mounted) {
           setState(() => _isSpinning = false);
           ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text(response['error'] ?? 'Çark çevrilemedi')),
+            SnackBar(
+                content: Text(response['error'] ??
+                    LocaleService.translate('Çark çevrilemedi'))),
           );
         }
       }
@@ -141,7 +157,9 @@ class _WheelScreenState extends State<WheelScreen>
       if (mounted) {
         setState(() => _isSpinning = false);
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Çark çevrilemedi: $e')),
+          SnackBar(
+              content: Text(LocaleService.translate('Çark çevrilemedi: {error}',
+                  {'error': '$e'}))),
         );
       }
     }
@@ -150,8 +168,11 @@ class _WheelScreenState extends State<WheelScreen>
   void _showPrizeDialog(
     Map<String, dynamic> prize,
     dynamic remainingPoints,
-    dynamic redemption,
-  ) {
+    dynamic redemption, {
+    dynamic spinId,
+    bool needsInfo = false,
+    List<dynamic> requiredInfo = const [],
+  }) {
     showDialog(
       context: context,
       barrierDismissible: false,
@@ -172,7 +193,7 @@ class _WheelScreenState extends State<WheelScreen>
               ),
               const SizedBox(height: 16),
               Text(
-                'Tebrikler!',
+                context.t('Tebrikler!'),
                 style: Theme.of(context).textTheme.titleLarge?.copyWith(
                       color: Colors.black87,
                       fontWeight: FontWeight.bold,
@@ -189,7 +210,16 @@ class _WheelScreenState extends State<WheelScreen>
               const SizedBox(height: 12),
               if (prize['prize_type'] == 'points')
                 Text(
-                  '${prize['points_amount']} puan hesabınıza eklendi!',
+                  context.t('{points} puan hesabınıza eklendi!',
+                      {'points': '${prize['points_amount']}'}),
+                  textAlign: TextAlign.center,
+                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                        color: Colors.black87,
+                      ),
+                )
+              else if (prize['prize_type'] == 'gift' && redemption == null)
+                Text(
+                  context.t('Hediyeniz tarafınıza ulaştırılacaktır.'),
                   textAlign: TextAlign.center,
                   style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                         color: Colors.black87,
@@ -199,7 +229,8 @@ class _WheelScreenState extends State<WheelScreen>
                 Column(
                   children: [
                     Text(
-                      'Kazandığınız ürün: ${redemption['product_name']}',
+                      context.t('Kazandığınız ürün: {name}',
+                          {'name': '${redemption['product_name']}'}),
                       textAlign: TextAlign.center,
                       style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                             color: Colors.black87,
@@ -236,7 +267,8 @@ class _WheelScreenState extends State<WheelScreen>
                       ),
                     const SizedBox(height: 12),
                     Text(
-                      'Onay Kodu: ${redemption['confirmation_code']}',
+                      context.t('Onay Kodu: {code}',
+                          {'code': '${redemption['confirmation_code']}'}),
                       style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                             color: Colors.black87,
                             fontWeight: FontWeight.bold,
@@ -244,7 +276,7 @@ class _WheelScreenState extends State<WheelScreen>
                     ),
                     const SizedBox(height: 8),
                     Text(
-                      'Bu QR kodunu şubede göstererek ürününüzü alabilirsiniz.',
+                      context.t('Bu QR kodunu şubede göstererek ürününüzü alabilirsiniz.'),
                       textAlign: TextAlign.center,
                       style: Theme.of(context).textTheme.bodySmall?.copyWith(
                             color: Colors.black54,
@@ -252,17 +284,210 @@ class _WheelScreenState extends State<WheelScreen>
                     ),
                   ],
                 ),
+              if (needsInfo && spinId != null) ...[
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: Colors.orange.withOpacity(0.1),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: Colors.orange.withOpacity(0.4)),
+                  ),
+                  child: Column(
+                    children: [
+                      const Icon(Icons.local_shipping_outlined, color: Colors.orange, size: 28),
+                      const SizedBox(height: 6),
+                      Text(
+                        context.t('Hediyeniz kargolanacak. Teslimat için iletişim bilgilerinizi girmelisiniz.'),
+                        textAlign: TextAlign.center,
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                              color: Colors.black87,
+                            ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
               const SizedBox(height: 24),
-              CustomButton(
-                text: 'Tamam',
-                onPressed: () {
-                  Navigator.of(context).pop();
-                  _loadWheelStatus();
-                },
-              ),
+              if (needsInfo && spinId != null)
+                CustomButton(
+                  text: context.t('Bilgileri Gir'),
+                  onPressed: () {
+                    Navigator.of(context).pop();
+                    _showDeliveryInfoDialog(
+                      spinId: spinId is int ? spinId : int.tryParse('$spinId') ?? 0,
+                      requiredInfo: requiredInfo,
+                    );
+                  },
+                  icon: Icons.edit_location_alt,
+                )
+              else
+                CustomButton(
+                  text: context.t('Tamam'),
+                  onPressed: () {
+                    Navigator.of(context).pop();
+                    _loadWheelStatus();
+                  },
+                ),
             ],
           ),
         ),
+      ),
+    );
+  }
+
+  void _showDeliveryInfoDialog({
+    required int spinId,
+    required List<dynamic> requiredInfo,
+    Map<String, dynamic>? existingInfo,
+  }) {
+    final controllers = <String, TextEditingController>{
+      'name': TextEditingController(text: existingInfo?['name']?.toString() ?? ''),
+      'phone': TextEditingController(text: existingInfo?['phone']?.toString() ?? ''),
+      'address': TextEditingController(text: existingInfo?['address']?.toString() ?? ''),
+      'note': TextEditingController(text: existingInfo?['note']?.toString() ?? ''),
+    };
+    final labels = {
+      'name': 'Ad Soyad',
+      'phone': 'Telefon',
+      'address': 'Adres',
+      'note': 'Not (opsiyonel)',
+    };
+    String labelOf(String key) =>
+        LocaleService.translate(labels[key] ?? key);
+    bool isSubmitting = false;
+
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialogState) {
+          return Dialog(
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            child: Container(
+              padding: const EdgeInsets.all(24),
+              decoration: AppTheme.cardDecoration,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(Icons.local_shipping_outlined, size: 48, color: AppTheme.primaryColor),
+                  const SizedBox(height: 12),
+                  Text(
+                    context.t('Teslimat Bilgileri'),
+                    style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                          color: Colors.black87,
+                          fontWeight: FontWeight.bold,
+                        ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    context.t('Hediyenizin size ulaşması için bilgilerinizi girin.'),
+                    textAlign: TextAlign.center,
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Colors.black54),
+                  ),
+                  const SizedBox(height: 16),
+                  ...requiredInfo.map((field) {
+                    final key = field.toString();
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 10),
+                      child: TextField(
+                        controller: controllers[key],
+                        decoration: InputDecoration(
+                          labelText: labelOf(key),
+                          border: const OutlineInputBorder(),
+                          isDense: true,
+                        ),
+                        keyboardType: key == 'phone'
+                            ? TextInputType.phone
+                            : (key == 'address' || key == 'note'
+                                ? TextInputType.multiline
+                                : TextInputType.text),
+                        maxLines: key == 'address' || key == 'note' ? 2 : 1,
+                      ),
+                    );
+                  }),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextButton(
+                          onPressed: isSubmitting ? null : () => Navigator.of(context).pop(),
+                          child: Text(context.t('Vazgeç')),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: CustomButton(
+                          text: context.t('Gönder'),
+                          isLoading: isSubmitting,
+                          onPressed: () async {
+                            // Zorunlu alan kontrolü
+                            for (final field in requiredInfo) {
+                              final key = field.toString();
+                              if (key != 'note' &&
+                                  (controllers[key]?.text.trim().isEmpty ?? true)) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                      content: Text(LocaleService.translate(
+                                          '{field} alanı zorunludur',
+                                          {'field': labelOf(key)}))),
+                                );
+                                return;
+                              }
+                            }
+                            setDialogState(() => isSubmitting = true);
+                            try {
+                              final authService = Provider.of<AuthService>(context, listen: false);
+                              final apiService = Provider.of<ApiService>(context, listen: false);
+                              final info = <String, dynamic>{};
+                              for (final key in controllers.keys) {
+                                if (requiredInfo.contains(key)) {
+                                  info[key] = controllers[key]!.text.trim();
+                                }
+                              }
+                              final response = await apiService.submitWheelDeliveryInfo(
+                                spinId: spinId,
+                                info: info,
+                                headers: authService.getAuthHeaders(),
+                              );
+                              if (!mounted) return;
+                              if (response['success'] == true) {
+                                Navigator.of(context).pop();
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                      content: Text(response['message'] ??
+                                          LocaleService.translate('Bilgileriniz alındı'))),
+                                );
+                                _loadWheelStatus();
+                                _loadWheelHistory();
+                              } else {
+                                setDialogState(() => isSubmitting = false);
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                      content: Text(response['error'] ??
+                                          LocaleService.translate('Gönderilemedi'))),
+                                );
+                              }
+                            } catch (e) {
+                              if (mounted) {
+                                setDialogState(() => isSubmitting = false);
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                      content: Text(LocaleService.translate(
+                                          'Hata: {error}', {'error': '$e'}))),
+                                );
+                              }
+                            }
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
       ),
     );
   }
@@ -297,7 +522,7 @@ class _WheelScreenState extends State<WheelScreen>
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        'Şans Çarkı',
+                        context.t('Şans Çarkı'),
                         style: Theme.of(context).textTheme.headlineMedium,
                       ),
                     ),
@@ -321,92 +546,8 @@ class _WheelScreenState extends State<WheelScreen>
           ),
         ),
       ),
-      bottomNavigationBar: _buildBottomNavigationBar(),
-    );
-  }
-
-  Widget _buildBottomNavigationBar() {
-    return Container(
-      decoration: BoxDecoration(
-        color: Colors.white.withOpacity(0.95),
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withOpacity(0.08),
-            blurRadius: 12,
-            offset: const Offset(0, -2),
-          ),
-        ],
-      ),
-      child: ClipRRect(
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
-        child: BottomNavigationBar(
-          type: BottomNavigationBarType.fixed,
-          backgroundColor: Colors.transparent,
-          elevation: 0,
-          selectedItemColor: AppTheme.primaryColor,
-          unselectedItemColor: Colors.black38,
-          selectedFontSize: 11,
-          unselectedFontSize: 11,
-          currentIndex: 4,
-          onTap: (index) {
-            switch (index) {
-              case 0:
-                Navigator.of(context).pushReplacementNamed('/dashboard');
-                break;
-              case 1:
-                Navigator.of(context).pushReplacementNamed('/campaigns');
-                break;
-              case 2:
-                Navigator.of(context).pushReplacementNamed('/dashboard');
-                break;
-              case 3:
-                Navigator.of(context).pushReplacementNamed('/redeem');
-                break;
-              case 4:
-                break;
-              case 5:
-                Navigator.of(context).push(
-                  MaterialPageRoute(
-                    builder: (context) => const BranchesScreen(),
-                  ),
-                );
-                break;
-            }
-          },
-          items: const [
-            BottomNavigationBarItem(
-              icon: Icon(Icons.home_outlined),
-              activeIcon: Icon(Icons.home),
-              label: 'Ana Sayfa',
-            ),
-            BottomNavigationBarItem(
-              icon: Icon(Icons.campaign_outlined),
-              activeIcon: Icon(Icons.campaign),
-              label: 'Kampanyalar',
-            ),
-            BottomNavigationBarItem(
-              icon: Icon(Icons.qr_code_outlined),
-              activeIcon: Icon(Icons.qr_code),
-              label: 'QR Olu\u015ftur',
-            ),
-            BottomNavigationBarItem(
-              icon: Icon(Icons.redeem_outlined),
-              activeIcon: Icon(Icons.redeem),
-              label: 'Puan Kullan',
-            ),
-            BottomNavigationBarItem(
-              icon: Icon(Icons.casino),
-              label: '\u015eans \u00c7ark\u0131',
-            ),
-            BottomNavigationBarItem(
-              icon: Icon(Icons.store_outlined),
-              activeIcon: Icon(Icons.store),
-              label: '\u015eubeler',
-            ),
-          ],
-        ),
-      ),
+      floatingActionButton: const QrFab(),
+      bottomNavigationBar: const AppBottomNav(currentIndex: AppBottomNav.wheel),
     );
   }
 
@@ -422,7 +563,7 @@ class _WheelScreenState extends State<WheelScreen>
           ),
           const SizedBox(height: 16),
           Text(
-            'Şu anda çark için ödül tanımlı değil',
+            context.t('Şu anda çark için ödül tanımlı değil'),
             style: Theme.of(context).textTheme.titleLarge?.copyWith(
                   color: Colors.black54,
                 ),
@@ -434,9 +575,78 @@ class _WheelScreenState extends State<WheelScreen>
 
   Widget _buildWheelContent() {
     return SingleChildScrollView(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 96),
       child: Column(
         children: [
+          // Campaign banner
+          if (_campaign != null)
+            Container(
+              margin: const EdgeInsets.only(bottom: 16),
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: AppTheme.primaryColor,
+                borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.campaign, color: Colors.white, size: 28),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          context.t('{name} Kampanyası',
+                              {'name': '${_campaign!['name']}'}),
+                          style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                                color: Colors.white,
+                                fontWeight: FontWeight.bold,
+                              ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          context.t('{threshold} TL ve üzeri alışverişlerde 1 çark hakkı',
+                              {'threshold': '${_campaign!['threshold']}'}),
+                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                color: Colors.white.withOpacity(0.85),
+                              ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          context.t('Çark hakkınız: {count}', {'count': '$_grantCount'}),
+                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                color: Colors.white,
+                                fontWeight: FontWeight.bold,
+                              ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          // Grant required card
+          if (!_canSpin && _requiresGrant && _nextSpinAt == null)
+            Container(
+              margin: const EdgeInsets.only(bottom: 16),
+              padding: const EdgeInsets.all(16),
+              decoration: AppTheme.cardDecoration,
+              child: Row(
+                children: [
+                  const Icon(Icons.info_outline, color: AppTheme.primaryColor),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Text(
+                      context.t('Çark çevirmek için {threshold} TL ve üzeri alışveriş yapmalısınız.',
+                          {'threshold': '${_campaign?['threshold'] ?? ''}'}),
+                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                            color: Colors.black87,
+                          ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
           // Status card
           if (!_canSpin && _nextSpinAt != null)
             Container(
@@ -452,7 +662,7 @@ class _WheelScreenState extends State<WheelScreen>
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          'Bu hafta çarkı çevirdiniz',
+                          context.t('Bu hafta çarkı çevirdiniz'),
                           style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                                 color: Colors.black87,
                                 fontWeight: FontWeight.bold,
@@ -460,7 +670,8 @@ class _WheelScreenState extends State<WheelScreen>
                         ),
                         const SizedBox(height: 4),
                         Text(
-                          'Tekrar çevirme: ${_formatNextSpin(_nextSpinAt)}',
+                          context.t('Tekrar çevirme: {date}',
+                              {'date': _formatNextSpin(_nextSpinAt)}),
                           style: Theme.of(context).textTheme.bodySmall?.copyWith(
                                 color: Colors.black54,
                               ),
@@ -488,7 +699,8 @@ class _WheelScreenState extends State<WheelScreen>
                   const SizedBox(width: 12),
                   Expanded(
                     child: Text(
-                      'Geçen haftaki ödülünüz: ${_lastPrize!['name']}',
+                      context.t('Son ödülünüz: {name}',
+                          {'name': '${_lastPrize!['name']}'}),
                       style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                             color: Colors.black87,
                           ),
@@ -502,7 +714,11 @@ class _WheelScreenState extends State<WheelScreen>
           const SizedBox(height: 24),
           // Spin button
           CustomButton(
-            text: _canSpin ? 'Çarkı Çevir' : 'Tekrar Pazartesi',
+            text: _canSpin
+                ? context.t('Çarkı Çevir')
+                : (_nextSpinAt != null
+                    ? context.t('Tekrar Pazartesi')
+                    : context.t('Alışverişle Hak Kazan')),
             onPressed: _canSpin && !_isSpinning ? _spin : null,
             isLoading: _isSpinning,
             icon: Icons.casino,
@@ -574,7 +790,7 @@ class _WheelScreenState extends State<WheelScreen>
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'Ödüller',
+            context.t('Ödüller'),
             style: Theme.of(context).textTheme.titleLarge?.copyWith(
                   color: Colors.black87,
                   fontWeight: FontWeight.bold,
@@ -613,8 +829,10 @@ class _WheelScreenState extends State<WheelScreen>
           ),
           Text(
             prize['prize_type'] == 'points'
-                ? '${prize['points_amount']} puan'
-                : 'Ürün',
+                ? context.t('{points} puan', {'points': '${prize['points_amount']}'})
+                : (prize['prize_type'] == 'gift'
+                    ? context.t('Hediye')
+                    : context.t('Ürün')),
             style: Theme.of(context).textTheme.bodySmall?.copyWith(
                   color: AppTheme.primaryColor,
                   fontWeight: FontWeight.bold,
@@ -671,7 +889,7 @@ class _WheelScreenState extends State<WheelScreen>
               const Icon(Icons.history, color: AppTheme.primaryColor),
               const SizedBox(width: 8),
               Text(
-                'Geçmiş Kazanımlarım',
+                context.t('Geçmiş Kazanımlarım'),
                 style: Theme.of(context).textTheme.titleLarge?.copyWith(
                       color: Colors.black87,
                       fontWeight: FontWeight.bold,
@@ -692,7 +910,7 @@ class _WheelScreenState extends State<WheelScreen>
               padding: const EdgeInsets.symmetric(vertical: 16),
               child: Center(
                 child: Text(
-                  'Henüz çark kazanımınız yok',
+                  context.t('Henüz çark kazanımınız yok'),
                   style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                         color: Colors.black54,
                       ),
@@ -708,8 +926,10 @@ class _WheelScreenState extends State<WheelScreen>
 
   Widget _buildHistoryItem(Map<String, dynamic> item) {
     final prizeType = item['prize_type'] ?? 'points';
-    final isProduct = prizeType == 'product';
+    final isProduct = prizeType == 'product' || prizeType == 'gift';
     final isConfirmed = item['is_confirmed'] == true;
+    final needsInfo = item['needs_info'] == true;
+    final deliveryStatus = item['delivery_status'];
     final spunAt = item['spun_at'] != null ? _formatNextSpin(item['spun_at']) : '';
 
     return ExpansionTile(
@@ -727,31 +947,100 @@ class _WheelScreenState extends State<WheelScreen>
       ),
       subtitle: Text(
         isProduct
-            ? 'Ürün ödülü - $spunAt'
-            : '${item['points_awarded'] ?? 0} puan - $spunAt',
+            ? context.t('{type} - {date}', {
+                'type': prizeType == 'gift'
+                    ? context.t('Hediye')
+                    : context.t('Ürün ödülü'),
+                'date': spunAt,
+              })
+            : context.t('{points} puan - {date}', {
+                'points': '${item['points_awarded'] ?? 0}',
+                'date': spunAt,
+              }),
         style: Theme.of(context).textTheme.bodySmall?.copyWith(
               color: Colors.black54,
             ),
       ),
-      trailing: isProduct
+      trailing: needsInfo
           ? Container(
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
               decoration: BoxDecoration(
-                color: isConfirmed ? Colors.green : Colors.orange,
+                color: Colors.orange,
                 borderRadius: BorderRadius.circular(12),
               ),
               child: Text(
-                isConfirmed ? 'Teslim Edildi' : 'Bekliyor',
-                style: const TextStyle(
+                context.t('Bilgi Gerekli'),
+                style: TextStyle(
                   color: Colors.white,
                   fontSize: 10,
                   fontWeight: FontWeight.bold,
                 ),
               ),
             )
-          : null,
+          : (isProduct
+              ? Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: deliveryStatus == 'shipped'
+                        ? Colors.green
+                        : (isConfirmed ? Colors.green : Colors.orange),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Text(
+                    context.t(deliveryStatus == 'shipped'
+                        ? 'Gönderildi'
+                        : (isConfirmed ? 'Teslim Edildi' : 'Bekliyor')),
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 10,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                )
+              : null),
       children: [
-        if (isProduct) ...[
+        if (needsInfo) ...[
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Text(
+              context.t('Hediyeniz kargolanacak. Teslimat için iletişim bilgilerinizi girin.'),
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: Colors.black54,
+                  ),
+            ),
+          ),
+          CustomButton(
+            text: context.t('Bilgileri Gir'),
+            icon: Icons.edit_location_alt,
+            height: 40,
+            onPressed: () {
+              _showDeliveryInfoDialog(
+                spinId: item['id'] is int ? item['id'] : int.tryParse('${item['id']}') ?? 0,
+                requiredInfo: List<dynamic>.from(item['required_info'] ?? []),
+                existingInfo: item['delivery_info'] is Map
+                    ? Map<String, dynamic>.from(item['delivery_info'] as Map)
+                    : null,
+              );
+            },
+          ),
+          const SizedBox(height: 8),
+        ],
+        if (deliveryStatus == 'info_received' || deliveryStatus == 'shipped') ...[
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Text(
+              context.t(deliveryStatus == 'shipped'
+                  ? 'Bilgileriniz alındı, hediyeniz gönderildi.'
+                  : 'Bilgileriniz alındı, hediyeniz hazırlanıyor.'),
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: Colors.black54,
+                  ),
+            ),
+          ),
+        ],
+        if (prizeType == 'product') ...[
           if (item['qr_code_image'] != null)
             Center(
               child: ClipRRect(
@@ -785,7 +1074,7 @@ class _WheelScreenState extends State<WheelScreen>
           const SizedBox(height: 12),
           if (item['product_name'] != null)
             Text(
-              'Ürün: ${item['product_name']}',
+              context.t('Ürün: {name}', {'name': '${item['product_name']}'}),
               style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                     color: Colors.black87,
                     fontWeight: FontWeight.bold,
@@ -794,7 +1083,8 @@ class _WheelScreenState extends State<WheelScreen>
           const SizedBox(height: 4),
           if (item['confirmation_code'] != null)
             Text(
-              'Onay Kodu: ${item['confirmation_code']}',
+              context.t('Onay Kodu: {code}',
+                  {'code': '${item['confirmation_code']}'}),
               style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                     color: AppTheme.primaryColor,
                     fontWeight: FontWeight.bold,
@@ -802,19 +1092,33 @@ class _WheelScreenState extends State<WheelScreen>
             ),
           const SizedBox(height: 8),
           Text(
-            isConfirmed
+            context.t(isConfirmed
                 ? 'Bu ödül teslim edildi.'
-                : 'Bu QR kodunu şubede göstererek ürününüzü alabilirsiniz.',
+                : 'Bu QR kodunu şubede göstererek ürününüzü alabilirsiniz.'),
             textAlign: TextAlign.center,
             style: Theme.of(context).textTheme.bodySmall?.copyWith(
                   color: Colors.black54,
                 ),
           ),
+        ] else if (prizeType == 'gift') ...[
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Text(
+              context.t(deliveryStatus == 'shipped'
+                  ? 'Hediyeniz gönderildi.'
+                  : 'Hediyeniz tarafınıza ulaştırılacaktır.'),
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: Colors.black54,
+                  ),
+            ),
+          ),
         ] else ...[
           Padding(
             padding: const EdgeInsets.only(bottom: 8),
             child: Text(
-              '${item['points_awarded'] ?? 0} puan hesabınıza eklendi.',
+              context.t('{points} puan hesabınıza eklendi.',
+                  {'points': '${item['points_awarded'] ?? 0}'}),
               style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                     color: Colors.black87,
                   ),
