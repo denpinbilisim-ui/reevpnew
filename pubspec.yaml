@@ -59,7 +59,6 @@ flutter:
   
   assets:
     - assets/icons/
-    - assets/videos/
 
 flutter_launcher_icons:
   android: "launcher_icon"

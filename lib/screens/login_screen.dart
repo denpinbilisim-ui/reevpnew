@@ -120,10 +120,12 @@ class _LoginScreenState extends State<LoginScreen> {
     if (_loginBgUrl != null && _loginBgType == 'image') {
       return _ImageBackground(url: _loginBgUrl!, child: child);
     }
-    return VideoBackground(
-      assetPath: 'assets/videos/login_bg.mp4',
-      fallback: const _GradientFallback(),
-      child: child,
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        const Positioned.fill(child: _GradientFallback()),
+        child,
+      ],
     );
   }
 
