@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../services/auth_service.dart';
+import '../services/locale_service.dart';
 import '../widgets/custom_text_field.dart';
 import '../widgets/custom_button.dart';
 import '../widgets/video_background.dart';
@@ -38,8 +39,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
     
     if (!_consentGiven) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Kişisel verilerin işlenmesi için onay vermelisiniz.'),
+        SnackBar(
+          content: Text(LocaleService.translate(
+              'Kişisel verilerin işlenmesi için onay vermelisiniz.')),
           backgroundColor: Colors.red,
         ),
       );
@@ -60,8 +62,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
       if (response != null && mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Kayıt başarılı! E-posta adresinize doğrulama kodu gönderildi.'),
+          SnackBar(
+            content: Text(LocaleService.translate(
+                'Kayıt başarılı! E-posta adresinize doğrulama kodu gönderildi.')),
             backgroundColor: Colors.green,
           ),
         );
@@ -77,8 +80,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
         );
       } else if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Kayıt başarısız. Lütfen bilgilerinizi kontrol edin.'),
+          SnackBar(
+            content: Text(LocaleService.translate(
+                'Kayıt başarısız. Lütfen bilgilerinizi kontrol edin.')),
             backgroundColor: Colors.red,
           ),
         );
@@ -87,7 +91,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Hata: $e'),
+            content: Text(LocaleService.translate('Hata: {error}',
+                {'error': '$e'})),
             backgroundColor: Colors.red,
           ),
         );
@@ -186,7 +191,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                         const SizedBox(height: 20),
 
                         Text(
-                          'Hesap Oluşturun',
+                          context.t('Hesap Oluşturun'),
                           style: Theme.of(context).textTheme.headlineMedium?.copyWith(
                                 fontWeight: FontWeight.w700,
                                 letterSpacing: 0.2,
@@ -196,7 +201,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                         const SizedBox(height: 6),
 
                         Text(
-                          'REEV Points ailesine katılın',
+                          context.t('REEV Points ailesine katılın'),
                           style: Theme.of(context).textTheme.bodyLarge?.copyWith(
                                 color: Colors.white.withOpacity(0.85),
                                 fontWeight: FontWeight.w400,
@@ -215,16 +220,16 @@ class _RegisterScreenState extends State<RegisterScreen> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          _SectionLabel(text: 'Kişisel Bilgiler'),
+                          _SectionLabel(text: context.t('Kişisel Bilgiler')),
                           const SizedBox(height: 14),
 
                           CustomTextField(
                             controller: _nameController,
-                            label: 'Ad Soyad',
+                            label: context.t('Ad Soyad'),
                             prefixIcon: Icons.person_outline,
                             validator: (value) {
                               if (value == null || value.isEmpty) {
-                                return 'Ad soyad gerekli';
+                                return LocaleService.translate('Ad soyad gerekli');
                               }
                               return null;
                             },
@@ -234,15 +239,15 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
                           CustomTextField(
                             controller: _emailController,
-                            label: 'E-posta',
+                            label: context.t('E-posta'),
                             prefixIcon: Icons.email_outlined,
                             keyboardType: TextInputType.emailAddress,
                             validator: (value) {
                               if (value == null || value.isEmpty) {
-                                return 'E-posta adresi gerekli';
+                                return LocaleService.translate('E-posta adresi gerekli');
                               }
                               if (!RegExp(r'^[\w-\.]+@([\w-]+\.)+[\w-]{2,4}$').hasMatch(value)) {
-                                return 'Geçerli bir e-posta adresi girin';
+                                return LocaleService.translate('Geçerli bir e-posta adresi girin');
                               }
                               return null;
                             },
@@ -252,19 +257,19 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
                           CustomTextField(
                             controller: _phoneController,
-                            label: 'Telefon (Opsiyonel)',
+                            label: context.t('Telefon (Opsiyonel)'),
                             prefixIcon: Icons.phone_outlined,
                             keyboardType: TextInputType.phone,
                           ),
 
                           const SizedBox(height: 22),
 
-                          _SectionLabel(text: 'Güvenlik'),
+                          _SectionLabel(text: context.t('Güvenlik')),
                           const SizedBox(height: 14),
 
                           CustomTextField(
                             controller: _passwordController,
-                            label: 'Şifre',
+                            label: context.t('Şifre'),
                             prefixIcon: Icons.lock_outline,
                             obscureText: _obscurePassword,
                             suffixIcon: IconButton(
@@ -278,10 +283,10 @@ class _RegisterScreenState extends State<RegisterScreen> {
                             ),
                             validator: (value) {
                               if (value == null || value.isEmpty) {
-                                return 'Şifre gerekli';
+                                return LocaleService.translate('Şifre gerekli');
                               }
                               if (value.length < 6) {
-                                return 'Şifre en az 6 karakter olmalı';
+                                return LocaleService.translate('Şifre en az 6 karakter olmalı');
                               }
                               return null;
                             },
@@ -318,7 +323,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                                     child: Padding(
                                       padding: const EdgeInsets.symmetric(vertical: 12),
                                       child: Text(
-                                        'Kişisel verilerimin işlenmesine ve KVKK kapsamında bilgilendirilmeme onay veriyorum.',
+                                        context.t('Kişisel verilerimin işlenmesine ve KVKK kapsamında bilgilendirilmeme onay veriyorum.'),
                                         style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                                               color: Colors.black87,
                                               fontSize: 13,
@@ -334,7 +339,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                           const SizedBox(height: 26),
 
                           CustomButton(
-                            text: 'Kayıt Ol',
+                            text: context.t('Kayıt Ol'),
                             icon: Icons.person_add_alt_1_rounded,
                             onPressed: _isLoading ? null : _register,
                             isLoading: _isLoading,
@@ -349,12 +354,12 @@ class _RegisterScreenState extends State<RegisterScreen> {
                               onPressed: () => Navigator.of(context).pop(),
                               child: RichText(
                                 text: TextSpan(
-                                  text: 'Zaten hesabınız var mı? ',
+                                  text: context.t('Zaten hesabınız var mı? '),
                                   style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: Colors.black87),
-                                  children: const [
+                                  children: [
                                     TextSpan(
-                                      text: 'Giriş Yapın',
-                                      style: TextStyle(
+                                      text: context.t('Giriş Yapın'),
+                                      style: const TextStyle(
                                         color: Colors.black,
                                         fontWeight: FontWeight.w700,
                                       ),

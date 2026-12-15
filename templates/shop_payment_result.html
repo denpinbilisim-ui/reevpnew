@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Ödeme Sonucu - REEV</title>
+    <style>
+        body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #fff; color: #1C1F1E; }
+        .box { padding: 64px 24px; text-align: center; }
+        h1 { font-size: 20px; color: {{ '#2E7D4F' if success else '#B3382C' }}; }
+        p { color: #6A716E; font-size: 15px; }
+    </style>
+</head>
+<body>
+    <div class="box">
+        {% if success %}
+        <h1>Ödemeniz alındı</h1>
+        <p>Siparişiniz onaylandığında uygulamadaki Siparişlerim bölümünde görünecek.</p>
+        {% else %}
+        <h1>Ödeme tamamlanamadı</h1>
+        <p>Kartınızdan çekim yapılmadı. Uygulamaya dönerek tekrar deneyebilirsiniz.</p>
+        {% endif %}
+    </div>
+</body>
+</html>

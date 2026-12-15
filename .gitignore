@@ -79,7 +79,6 @@ app.*.map.json
 **/ios/firebase_app_id_file.json
 
 # Web related
-lib/generated_plugin_registrant.dart
 
 # Coverage
 coverage/

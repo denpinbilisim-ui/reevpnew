@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../services/auth_service.dart';
 import '../services/api_service.dart';
+import '../services/locale_service.dart';
 import '../utils/app_theme.dart';
 
 class ProductApprovalScreen extends StatefulWidget {
@@ -47,7 +48,10 @@ class _ProductApprovalScreenState extends State<ProductApprovalScreen> {
       if (mounted) {
         setState(() => _isLoading = false);
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Bekleyen ürünler yüklenirken hata: $e')),
+          SnackBar(
+              content: Text(LocaleService.translate(
+                  'Bekleyen ürünler yüklenirken hata: {error}',
+                  {'error': '$e'}))),
         );
       }
     }
@@ -60,15 +64,17 @@ class _ProductApprovalScreenState extends State<ProductApprovalScreen> {
       context: context,
       builder: (context) => AlertDialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: const Text('Ürün Onayı'),
+        title: Text(context.t('Ürün Onayı')),
         content: Text(
-          '${product['name']} ürününü onaylamak istediğinizden emin misiniz?\n\n'
-          'Bu işlem sonucunda $productPoints puan hesabınızdan düşülecektir.',
+          context.t(
+              '{name} ürününü onaylamak istediğinizden emin misiniz?\n\n'
+              'Bu işlem sonucunda {points} puan hesabınızdan düşülecektir.',
+              {'name': '${product['name']}', 'points': '$productPoints'}),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(context).pop(),
-            child: const Text('İptal'),
+            child: Text(context.t('İptal')),
           ),
           ElevatedButton(
             onPressed: () async {
@@ -79,7 +85,7 @@ class _ProductApprovalScreenState extends State<ProductApprovalScreen> {
               backgroundColor: AppTheme.primaryColor,
               foregroundColor: Colors.white,
             ),
-            child: const Text('Onayla'),
+            child: Text(context.t('Onayla')),
           ),
         ],
       ),
@@ -101,7 +107,8 @@ class _ProductApprovalScreenState extends State<ProductApprovalScreen> {
         // Show success message
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(response['message'] ?? 'Ürün başarıyla onaylandı!'),
+            content: Text(response['message'] ??
+                LocaleService.translate('Ürün başarıyla onaylandı!')),
             backgroundColor: Colors.green,
           ),
         );
@@ -122,7 +129,8 @@ class _ProductApprovalScreenState extends State<ProductApprovalScreen> {
       } else if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(response['message'] ?? 'Onaylama işlemi başarısız'),
+            content: Text(response['message'] ??
+                LocaleService.translate('Onaylama işlemi başarısız')),
             backgroundColor: Colors.red,
           ),
         );
@@ -131,7 +139,8 @@ class _ProductApprovalScreenState extends State<ProductApprovalScreen> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Hata: $e'),
+            content: Text(LocaleService.translate('Hata: {error}',
+                {'error': '$e'})),
             backgroundColor: Colors.red,
           ),
         );
@@ -169,7 +178,7 @@ class _ProductApprovalScreenState extends State<ProductApprovalScreen> {
               const SizedBox(height: 16),
               
               Text(
-                'Ürün Onaylandı!',
+                context.t('Ürün Onaylandı!'),
                 style: Theme.of(context).textTheme.titleLarge?.copyWith(
                   color: Colors.black87,
                   fontWeight: FontWeight.bold,
@@ -180,7 +189,8 @@ class _ProductApprovalScreenState extends State<ProductApprovalScreen> {
               const SizedBox(height: 8),
               
               Text(
-                '$productName ürünü başarıyla onaylandı.',
+                context.t('{name} ürünü başarıyla onaylandı.',
+                    {'name': productName}),
                 style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                   color: Colors.black87,
                 ),
@@ -206,7 +216,7 @@ class _ProductApprovalScreenState extends State<ProductApprovalScreen> {
                     ),
                     const SizedBox(height: 8),
                     Text(
-                      'Düşülen Puan',
+                      context.t('Düşülen Puan'),
                       style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                         color: Colors.orange,
                         fontWeight: FontWeight.w600,
@@ -214,7 +224,7 @@ class _ProductApprovalScreenState extends State<ProductApprovalScreen> {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      '$pointsDeducted Puan',
+                      context.t('{points} Puan', {'points': '$pointsDeducted'}),
                       style: Theme.of(context).textTheme.headlineSmall?.copyWith(
                         color: Colors.orange,
                         fontWeight: FontWeight.bold,
@@ -239,7 +249,7 @@ class _ProductApprovalScreenState extends State<ProductApprovalScreen> {
                           borderRadius: BorderRadius.circular(8),
                         ),
                       ),
-                      child: const Text('Tamam'),
+                      child: Text(context.t('Tamam')),
                     ),
                   ),
                 ],
@@ -271,7 +281,7 @@ class _ProductApprovalScreenState extends State<ProductApprovalScreen> {
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        'Ürün Onayları',
+                        context.t('Ürün Onayları'),
                         style: Theme.of(context).textTheme.headlineMedium,
                       ),
                     ),
@@ -297,7 +307,7 @@ class _ProductApprovalScreenState extends State<ProductApprovalScreen> {
                                     ),
                                     const SizedBox(height: 16),
                                     Text(
-                                      'Onay bekleyen ürün bulunmuyor',
+                                      context.t('Onay bekleyen ürün bulunmuyor'),
                                       style: Theme.of(context).textTheme.titleLarge?.copyWith(
                                         color: Colors.black54,
                                       ),
@@ -382,7 +392,8 @@ class _ProductApprovalScreenState extends State<ProductApprovalScreen> {
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        'Talep Tarihi: ${product['request_date'] ?? ''}',
+                        context.t('Talep Tarihi: {date}',
+                            {'date': '${product['request_date'] ?? ''}'}),
                         style: Theme.of(context).textTheme.bodySmall?.copyWith(
                           color: Colors.black54,
                         ),
@@ -419,7 +430,7 @@ class _ProductApprovalScreenState extends State<ProductApprovalScreen> {
                         borderRadius: BorderRadius.circular(12),
                       ),
                       child: Text(
-                        '$productPoints Puan',
+                        context.t('{points} Puan', {'points': '$productPoints'}),
                         style: const TextStyle(
                           color: Colors.white,
                           fontSize: 12,
@@ -441,9 +452,9 @@ class _ProductApprovalScreenState extends State<ProductApprovalScreen> {
                             borderRadius: BorderRadius.circular(8),
                           ),
                         ),
-                        child: const Text(
-                          'Onayla',
-                          style: TextStyle(fontSize: 12),
+                        child: Text(
+                          context.t('Onayla'),
+                          style: const TextStyle(fontSize: 12),
                         ),
                       ),
                   ],
@@ -472,13 +483,13 @@ class _ProductApprovalScreenState extends State<ProductApprovalScreen> {
   String _getStatusText(String status) {
     switch (status) {
       case 'pending':
-        return 'Onay Bekliyor';
+        return LocaleService.translate('Onay Bekliyor');
       case 'approved':
-        return 'Onaylandı';
+        return LocaleService.translate('Onaylandı');
       case 'rejected':
-        return 'Reddedildi';
+        return LocaleService.translate('Reddedildi');
       default:
-        return 'Bilinmiyor';
+        return LocaleService.translate('Bilinmiyor');
     }
   }
 }

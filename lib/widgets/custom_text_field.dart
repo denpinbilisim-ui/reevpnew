@@ -13,6 +13,7 @@ class CustomTextField extends StatelessWidget {
   final bool enabled;
   final TextAlign? textAlign;
   final int? maxLength;
+  final String? hintText;
 
   const CustomTextField({
     super.key,
@@ -27,6 +28,7 @@ class CustomTextField extends StatelessWidget {
     this.enabled = true,
     this.textAlign,
     this.maxLength,
+    this.hintText,
   });
 
   @override
@@ -44,7 +46,8 @@ class CustomTextField extends StatelessWidget {
         color: Colors.black87,
       ),
       decoration: InputDecoration(
-        labelText: label,
+        labelText: hintText == null ? label : null,
+        hintText: hintText,
         labelStyle: TextStyle(
           color: Colors.black.withOpacity(0.7),
           fontWeight: FontWeight.w500,

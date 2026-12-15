@@ -440,6 +440,7 @@
         const STORAGE_KEY = 'site_intro_seen_v1';
         const overlay = document.getElementById('intro-overlay');
         const skipBtn = document.getElementById('intro-skip');
+        if (!overlay || !skipBtn) return; // Overlay bu sayfada yok
         const seen = localStorage.getItem(STORAGE_KEY) === '1';
         if (!seen) {
             // Göster ve 2 saniye sonra otomatik kapat

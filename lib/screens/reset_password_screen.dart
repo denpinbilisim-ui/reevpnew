@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../services/auth_service.dart';
+import '../services/locale_service.dart';
 import '../utils/app_theme.dart';
 import '../widgets/custom_text_field.dart';
 import '../widgets/custom_button.dart';
@@ -50,8 +51,9 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
 
       if (success && mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Şifreniz başarıyla sıfırlandı! Giriş yapabilirsiniz.'),
+          SnackBar(
+            content: Text(LocaleService.translate(
+                'Şifreniz başarıyla sıfırlandı! Giriş yapabilirsiniz.')),
             backgroundColor: Colors.green,
           ),
         );
@@ -61,8 +63,9 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
         );
       } else if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Sıfırlama kodu hatalı veya süresi dolmuş.'),
+          SnackBar(
+            content: Text(LocaleService.translate(
+                'Sıfırlama kodu hatalı veya süresi dolmuş.')),
             backgroundColor: Colors.red,
           ),
         );
@@ -71,7 +74,8 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Hata: $e'),
+            content: Text(LocaleService.translate('Hata: {error}',
+                {'error': '$e'})),
             backgroundColor: Colors.red,
           ),
         );
@@ -92,15 +96,16 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
 
       if (success && mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Sıfırlama kodu tekrar gönderildi.'),
+          SnackBar(
+            content: Text(LocaleService.translate('Sıfırlama kodu tekrar gönderildi.')),
             backgroundColor: Colors.green,
           ),
         );
       } else if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Kod gönderilemedi. Lütfen tekrar deneyin.'),
+          SnackBar(
+            content: Text(LocaleService.translate(
+                'Kod gönderilemedi. Lütfen tekrar deneyin.')),
             backgroundColor: Colors.red,
           ),
         );
@@ -109,7 +114,8 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Hata: $e'),
+            content: Text(LocaleService.translate('Hata: {error}',
+                {'error': '$e'})),
             backgroundColor: Colors.red,
           ),
         );
@@ -162,14 +168,14 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
                       const SizedBox(height: 20),
                       
                       Text(
-                        'Şifre Sıfırlama',
+                        context.t('Şifre Sıfırlama'),
                         style: Theme.of(context).textTheme.headlineMedium,
                       ),
-                      
+
                       const SizedBox(height: 8),
-                      
+
                       Text(
-                        'E-posta adresinize gönderilen kodu girin\nve yeni şifrenizi belirleyin',
+                        context.t('E-posta adresinize gönderilen kodu girin\nve yeni şifrenizi belirleyin'),
                         textAlign: TextAlign.center,
                         style: Theme.of(context).textTheme.titleLarge?.copyWith(
                           color: Colors.black54,
@@ -210,27 +216,27 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
                       children: [
                         CustomTextField(
                           controller: _codeController,
-                          label: 'Sıfırlama Kodu',
+                          label: context.t('Sıfırlama Kodu'),
                           prefixIcon: Icons.security,
                           keyboardType: TextInputType.number,
                           textAlign: TextAlign.center,
                           maxLength: 6,
                           validator: (value) {
                             if (value == null || value.isEmpty) {
-                              return 'Sıfırlama kodu gerekli';
+                              return LocaleService.translate('Sıfırlama kodu gerekli');
                             }
                             if (value.length != 6) {
-                              return 'Sıfırlama kodu 6 haneli olmalı';
+                              return LocaleService.translate('Sıfırlama kodu 6 haneli olmalı');
                             }
                             return null;
                           },
                         ),
-                        
+
                         const SizedBox(height: 20),
-                        
+
                         CustomTextField(
                           controller: _passwordController,
-                          label: 'Yeni Şifre',
+                          label: context.t('Yeni Şifre'),
                           prefixIcon: Icons.lock_outline,
                           obscureText: _obscurePassword,
                           suffixIcon: IconButton(
@@ -243,20 +249,20 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
                           ),
                           validator: (value) {
                             if (value == null || value.isEmpty) {
-                              return 'Yeni şifre gerekli';
+                              return LocaleService.translate('Yeni şifre gerekli');
                             }
                             if (value.length < 6) {
-                              return 'Şifre en az 6 karakter olmalı';
+                              return LocaleService.translate('Şifre en az 6 karakter olmalı');
                             }
                             return null;
                           },
                         ),
-                        
+
                         const SizedBox(height: 20),
-                        
+
                         CustomTextField(
                           controller: _confirmPasswordController,
-                          label: 'Yeni Şifre (Tekrar)',
+                          label: context.t('Yeni Şifre (Tekrar)'),
                           prefixIcon: Icons.lock_outline,
                           obscureText: _obscureConfirmPassword,
                           suffixIcon: IconButton(
@@ -269,10 +275,10 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
                           ),
                           validator: (value) {
                             if (value == null || value.isEmpty) {
-                              return 'Şifre tekrarı gerekli';
+                              return LocaleService.translate('Şifre tekrarı gerekli');
                             }
                             if (value != _passwordController.text) {
-                              return 'Şifreler eşleşmiyor';
+                              return LocaleService.translate('Şifreler eşleşmiyor');
                             }
                             return null;
                           },
@@ -281,7 +287,7 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
                         const SizedBox(height: 30),
                         
                         CustomButton(
-                          text: 'Şifreyi Sıfırla',
+                          text: context.t('Şifreyi Sıfırla'),
                           onPressed: _isLoading ? null : _resetPassword,
                           isLoading: _isLoading,
                         ),
@@ -302,9 +308,9 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
                                     ),
                                   ),
                                 )
-                              : const Text(
-                                  'Kodu Tekrar Gönder',
-                                  style: TextStyle(
+                              : Text(
+                                  context.t('Kodu Tekrar Gönder'),
+                                  style: const TextStyle(
                                     color: AppTheme.primaryColor,
                                     fontWeight: FontWeight.w600,
                                   ),
@@ -319,9 +325,9 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
                             '/login',
                             (route) => false,
                           ),
-                          child: const Text(
-                            'Giriş Sayfasına Dön',
-                            style: TextStyle(
+                          child: Text(
+                            context.t('Giriş Sayfasına Dön'),
+                            style: const TextStyle(
                               color: Colors.grey,
                               fontWeight: FontWeight.w500,
                             ),

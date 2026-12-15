@@ -53,20 +53,20 @@ class DefaultFirebaseOptions {
   );
 
   static const FirebaseOptions android = FirebaseOptions(
-    apiKey: 'your-android-api-key',
-    appId: 'your-android-app-id',
-    messagingSenderId: 'your-sender-id',
-    projectId: 'your-project-id',
-    storageBucket: 'your-project-id.appspot.com',
+    apiKey: 'AIzaSyDm3mWlFdcsGPgmPkV24F0LKKuWqAfwRD0',
+    appId: '1:70671652769:android:97020d3a3659fc7ed91de0',
+    messagingSenderId: '70671652769',
+    projectId: 'reevpoints',
+    storageBucket: 'reevpoints.firebasestorage.app',
   );
 
   static const FirebaseOptions ios = FirebaseOptions(
-    apiKey: 'your-ios-api-key',
-    appId: 'your-ios-app-id',
-    messagingSenderId: 'your-sender-id',
-    projectId: 'your-project-id',
-    storageBucket: 'your-project-id.appspot.com',
-    iosBundleId: 'com.reev.points',
+    apiKey: 'AIzaSyB5RDFJDhSHToPX05LTnswD8H1SosZgzAI',
+    appId: '1:70671652769:ios:9ffefa04e33053d5d91de0',
+    messagingSenderId: '70671652769',
+    projectId: 'reevpoints',
+    storageBucket: 'reevpoints.firebasestorage.app',
+    iosBundleId: 'tr.reevpoints.app',
   );
 
   static const FirebaseOptions macos = FirebaseOptions(

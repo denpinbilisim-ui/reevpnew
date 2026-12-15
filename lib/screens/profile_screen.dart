@@ -1,12 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
-import 'package:qr_flutter/qr_flutter.dart';
 import '../services/auth_service.dart';
 import '../services/api_service.dart';
+import '../services/locale_service.dart';
 import '../utils/app_theme.dart';
+import '../widgets/app_bottom_nav.dart';
+import '../widgets/qr_fab.dart';
 import '../utils/app_constants.dart';
 import '../widgets/custom_button.dart';
-import 'branches_screen.dart';
 
 class ProfileScreen extends StatefulWidget {
   const ProfileScreen({super.key});
@@ -16,8 +17,6 @@ class ProfileScreen extends StatefulWidget {
 }
 
 class _ProfileScreenState extends State<ProfileScreen> {
-  String? _dashboardQrCode;
-  bool _isGeneratingDashboardQR = false;
   List<Map<String, dynamic>> _transactionHistory = [];
   List<Map<String, dynamic>> _messages = [];
   
@@ -40,97 +39,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
     _confirmPasswordController.dispose();
     _deleteAccountPasswordController.dispose();
     super.dispose();
-  }
-
-  Future<void> _generateDashboardQR() async {
-    setState(() => _isGeneratingDashboardQR = true);
-    
-    try {
-      final authService = Provider.of<AuthService>(context, listen: false);
-      final apiService = Provider.of<ApiService>(context, listen: false);
-      
-      // Check if user is authenticated
-      if (!authService.isAuthenticated || authService.user == null) {
-        throw Exception('Kullanıcı girişi gerekli');
-      }
-      
-      final userId = authService.user!['id'];
-      if (userId == null) {
-        throw Exception('Kullanıcı bilgisi eksik');
-      }
-      
-      final response = await apiService.post(
-        AppConstants.generateQrEndpoint,
-        data: {
-          'user_id': userId,
-        },
-        headers: authService.getAuthHeaders(),
-      );
-      
-      if (response['success'] == true && mounted) {
-        setState(() {
-          _dashboardQrCode = response['qr_data'];
-        });
-        
-        // Save QR code to customerQR table
-        await _saveQrToDatabase(response['qr_data'], 'dashboard');
-        
-        _showDashboardQRDialog();
-      } else if (mounted) {
-        // Show error message from API response
-        final errorMessage = response['error'] ?? 'QR kod oluşturulamadı';
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(errorMessage),
-            backgroundColor: Colors.red,
-          ),
-        );
-      }
-    } catch (e) {
-      print('QR Code generation error: $e');
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('QR kod oluşturulurken hata: $e'),
-            backgroundColor: Colors.red,
-          ),
-        );
-      }
-    } finally {
-      if (mounted) {
-        setState(() => _isGeneratingDashboardQR = false);
-      }
-    }
-  }
-
-  Future<void> _saveQrToDatabase(String qrCode, String qrType, {String? campaignId, String? productId}) async {
-    try {
-      final authService = Provider.of<AuthService>(context, listen: false);
-      final apiService = Provider.of<ApiService>(context, listen: false);
-      
-      if (!authService.isAuthenticated || authService.user == null) {
-        return;
-      }
-      
-      final userId = authService.user!['id'];
-      if (userId == null) {
-        return;
-      }
-      
-      await apiService.saveCustomerQr(
-        userId: userId.toString(),
-        qrCode: qrCode,
-        qrType: qrType,
-        campaignId: campaignId,
-        productId: productId,
-        headers: authService.getAuthHeaders(),
-      );
-      
-      print('QR kod customerQR tablosuna kaydedildi: $qrCode');
-    } catch (e) {
-      print('QR kod kaydetme hatası: $e');
-      // Hata durumunda kullanıcıya bilgi vermek istemiyoruz, sadece log'luyoruz
-    }
   }
 
   Future<void> _loadTransactionHistory() async {
@@ -169,14 +77,16 @@ class _ProfileScreenState extends State<ProfileScreen> {
         
         if (transactions.isEmpty) {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('Henüz işlem geçmişiniz bulunmuyor.'),
+            SnackBar(
+              content: Text(LocaleService.translate(
+                  'Henüz işlem geçmişiniz bulunmuyor.')),
               backgroundColor: Colors.orange,
             ),
           );
         }
       } else if (mounted) {
-        final errorMessage = response['error'] ?? 'İşlem geçmişi yüklenemedi';
+        final errorMessage = response['error'] ??
+            LocaleService.translate('İşlem geçmişi yüklenemedi');
         print('API Error: $errorMessage');
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -190,7 +100,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('İşlem geçmişi yüklenirken hata: $e'),
+            content: Text(LocaleService.translate(
+                'İşlem geçmişi yüklenirken hata: {error}', {'error': '$e'})),
             backgroundColor: Colors.red,
           ),
         );
@@ -236,14 +147,16 @@ class _ProfileScreenState extends State<ProfileScreen> {
         
         if (messages.isEmpty) {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('Henüz mesajınız bulunmuyor.'),
+            SnackBar(
+              content: Text(LocaleService.translate(
+                  'Henüz mesajınız bulunmuyor.')),
               backgroundColor: Colors.orange,
             ),
           );
         }
       } else if (mounted) {
-        final errorMessage = response['error'] ?? 'Mesajlar yüklenemedi';
+        final errorMessage = response['error'] ??
+            LocaleService.translate('Mesajlar yüklenemedi');
         print('Messages API Error: $errorMessage');
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -257,7 +170,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Mesajlar yüklenirken hata: $e'),
+            content: Text(LocaleService.translate(
+                'Mesajlar yüklenirken hata: {error}', {'error': '$e'})),
             backgroundColor: Colors.red,
           ),
         );
@@ -265,66 +179,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
     } finally {
       // Messages loading completed
     }
-  }
-
-  void _showDashboardQRDialog() {
-    showDialog(
-      context: context,
-      builder: (context) => Dialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        child: Container(
-          padding: const EdgeInsets.all(24),
-          decoration: AppTheme.cardDecoration,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                'QR Kodunuz',
-                style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                  color: Colors.black87,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-              
-              const SizedBox(height: 20),
-              
-              if (_dashboardQrCode != null)
-                Container(
-                  padding: const EdgeInsets.all(16),
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: AppTheme.cardBorder),
-                  ),
-                  child: QrImageView(
-                    data: _dashboardQrCode!,
-                    version: QrVersions.auto,
-                    size: 200.0,
-                    backgroundColor: Colors.white,
-                  ),
-                ),
-              
-              const SizedBox(height: 20),
-              
-              Text(
-                'Bu QR kodu şubede okutarak puan kazanabilirsiniz.',
-                textAlign: TextAlign.center,
-                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                  color: Colors.black87,
-                ),
-              ),
-              
-              const SizedBox(height: 20),
-              
-              CustomButton(
-                text: 'Kapat',
-                onPressed: () => Navigator.of(context).pop(),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
   }
 
   @override
@@ -349,7 +203,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     ),
                     const SizedBox(width: 8),
                     Text(
-                      'Profil',
+                      context.t('Profil'),
                       style: Theme.of(context).textTheme.headlineMedium,
                     ),
                   ],
@@ -358,7 +212,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
               
               Expanded(
                 child: SingleChildScrollView(
-                  padding: const EdgeInsets.all(16),
+                  padding: const EdgeInsets.fromLTRB(16, 16, 16, 96),
                   child: Column(
                     children: [
                       // Profile Card
@@ -385,7 +239,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                             const SizedBox(height: 16),
                             
                             Text(
-                              user?['name'] ?? 'Kullanıcı',
+                              user?['name'] ?? context.t('Kullanıcı'),
                               style: Theme.of(context).textTheme.titleLarge?.copyWith(
                                 color: Colors.black87,
                                 fontWeight: FontWeight.bold,
@@ -475,10 +329,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       
                       // Logout Button
                       CustomButton(
-                        text: 'Çıkış Yap',
+                        text: context.t('Çıkış Yap'),
                         onPressed: () => _showLogoutDialog(),
                         icon: Icons.logout,
-                        backgroundColor: Colors.red,
+                        backgroundColor: Colors.white,
+                        textColor: Colors.black87,
                       ),
                     ],
                   ),
@@ -488,7 +343,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
           ),
         ),
       ),
-      bottomNavigationBar: _buildBottomNavigationBar(),
+      floatingActionButton: const QrFab(),
+      bottomNavigationBar: const AppBottomNav(),
     );
   }
 
@@ -502,20 +358,20 @@ class _ProfileScreenState extends State<ProfileScreen> {
       context: context,
       builder: (context) => AlertDialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: const Text('İşlem Geçmişi'),
+        title: Text(context.t('İşlem Geçmişi')),
         content: SizedBox(
           width: double.maxFinite,
           height: 400,
           child: Column(
             children: [
-              const Text('Son işlemleriniz:'),
+              Text(context.t('Son işlemleriniz:')),
               const SizedBox(height: 16),
               Expanded(
                 child: _transactionHistory.isEmpty
-                  ? const Center(
+                  ? Center(
                       child: Text(
-                        'Henüz işlem geçmişiniz bulunmuyor.',
-                        style: TextStyle(color: Colors.grey),
+                        context.t('Henüz işlem geçmişiniz bulunmuyor.'),
+                        style: const TextStyle(color: Colors.grey),
                       ),
                     )
                   : ListView.builder(
@@ -532,7 +388,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
         actions: [
           TextButton(
             onPressed: () => Navigator.of(context).pop(),
-            child: const Text('Kapat'),
+            child: Text(context.t('Kapat')),
           ),
         ],
       ),
@@ -540,7 +396,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
   }
 
   Widget _buildTransactionItemFromData(Map<String, dynamic> transaction) {
-    final String transactionType = transaction['transaction_type'] ?? 'Bilinmeyen İşlem';
+    final String transactionType = transaction['transaction_type'] ??
+        LocaleService.translate('Bilinmeyen İşlem');
     final int points = transaction['points'] ?? 0;
     final String date = transaction['created_at'] ?? '';
     final String description = transaction['description'] ?? transactionType;
@@ -554,7 +411,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
       // Tarih parse edilemezse orijinal değeri kullan
     }
     
-    final String pointsText = points > 0 ? '+$points Puan' : '$points Puan';
+    final String pointsText = context.t('{points} Puan',
+        {'points': '${points > 0 ? '+' : ''}$points'});
     final bool isPositive = points > 0;
     
     return Container(
@@ -598,20 +456,20 @@ class _ProfileScreenState extends State<ProfileScreen> {
       context: context,
       builder: (context) => AlertDialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: const Text('Mesajlar'),
+        title: Text(context.t('Mesajlar')),
         content: SizedBox(
           width: double.maxFinite,
           height: 400,
           child: Column(
             children: [
-              const Text('Sistem mesajlarınız:'),
+              Text(context.t('Sistem mesajlarınız:')),
               const SizedBox(height: 16),
               Expanded(
                 child: _messages.isEmpty
-                  ? const Center(
+                  ? Center(
                       child: Text(
-                        'Henüz mesajınız bulunmuyor.',
-                        style: TextStyle(color: Colors.grey),
+                        context.t('Henüz mesajınız bulunmuyor.'),
+                        style: const TextStyle(color: Colors.grey),
                       ),
                     )
                   : ListView.builder(
@@ -628,7 +486,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
         actions: [
           TextButton(
             onPressed: () => Navigator.of(context).pop(),
-            child: const Text('Kapat'),
+            child: Text(context.t('Kapat')),
           ),
         ],
       ),
@@ -636,12 +494,13 @@ class _ProfileScreenState extends State<ProfileScreen> {
   }
 
   Widget _buildMessageItemFromData(Map<String, dynamic> message) {
-    final String title = message['title'] ?? 'Başlık Yok';
+    final String title = message['title'] ?? LocaleService.translate('Başlık Yok');
     final String content = message['content'] ?? '';
     final String date = message['created_at'] ?? '';
     final bool isRead = message['is_read'] ?? false;
     final bool isAdminMessage = message['is_admin_message'] ?? false;
-    final String senderName = message['sender_name'] ?? 'Sistem';
+    final String senderName =
+        message['sender_name'] ?? LocaleService.translate('Sistem');
     
     // Tarihi formatla
     String formattedDate = date;
@@ -692,7 +551,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
           if (isAdminMessage) ...[
             const SizedBox(height: 4),
             Text(
-              'Gönderen: $senderName',
+              context.t('Gönderen: {name}', {'name': senderName}),
               style: TextStyle(
                 fontSize: 12,
                 color: Colors.grey[500],
@@ -710,37 +569,46 @@ class _ProfileScreenState extends State<ProfileScreen> {
       context: context,
       builder: (context) => AlertDialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: const Text('Bildirim Ayarları'),
+        title: Text(context.t('Bildirim Ayarları')),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             SwitchListTile(
-              title: const Text('Push Bildirimleri'),
-              subtitle: const Text('Uygulama bildirimleri'),
+              title: Text(context.t('Push Bildirimleri')),
+              subtitle: Text(context.t('Uygulama bildirimleri')),
               value: true,
               onChanged: (value) {
                 ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(content: Text('Push bildirimleri ${value ? 'açıldı' : 'kapatıldı'}')),
+                  SnackBar(
+                      content: Text(LocaleService.translate(value
+                          ? 'Push bildirimleri açıldı'
+                          : 'Push bildirimleri kapatıldı'))),
                 );
               },
             ),
             SwitchListTile(
-              title: const Text('E-posta Bildirimleri'),
-              subtitle: const Text('Kampanya ve duyuru e-postaları'),
+              title: Text(context.t('E-posta Bildirimleri')),
+              subtitle: Text(context.t('Kampanya ve duyuru e-postaları')),
               value: false,
               onChanged: (value) {
                 ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(content: Text('E-posta bildirimleri ${value ? 'açıldı' : 'kapatıldı'}')),
+                  SnackBar(
+                      content: Text(LocaleService.translate(value
+                          ? 'E-posta bildirimleri açıldı'
+                          : 'E-posta bildirimleri kapatıldı'))),
                 );
               },
             ),
             SwitchListTile(
-              title: const Text('SMS Bildirimleri'),
-              subtitle: const Text('Önemli bilgilendirme SMS\'leri'),
+              title: Text(context.t('SMS Bildirimleri')),
+              subtitle: Text(context.t('Önemli bilgilendirme SMS\'leri')),
               value: true,
               onChanged: (value) {
                 ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(content: Text('SMS bildirimleri ${value ? 'açıldı' : 'kapatıldı'}')),
+                  SnackBar(
+                      content: Text(LocaleService.translate(value
+                          ? 'SMS bildirimleri açıldı'
+                          : 'SMS bildirimleri kapatıldı'))),
                 );
               },
             ),
@@ -749,7 +617,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
         actions: [
           TextButton(
             onPressed: () => Navigator.of(context).pop(),
-            child: const Text('Kapat'),
+            child: Text(context.t('Kapat')),
           ),
         ],
       ),
@@ -761,7 +629,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
       context: context,
       builder: (context) => AlertDialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: const Text('Yardım'),
+        title: Text(context.t('Yardım')),
         content: SizedBox(
           width: double.maxFinite,
           height: 400,
@@ -769,35 +637,35 @@ class _ProfileScreenState extends State<ProfileScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text(
-                  'Sık Sorulan Sorular',
-                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                Text(
+                  context.t('Sık Sorulan Sorular'),
+                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
                 ),
                 const SizedBox(height: 16),
                 _buildHelpItem(
-                  'Nasıl puan kazanırım?',
-                  'Şubelerimizde QR kod okutarak puan kazanabilirsiniz. Her QR kod okutma için 1 puan kazanırsınız.',
+                  context.t('Nasıl puan kazanırım?'),
+                  context.t('Şubelerimizde QR kod okutarak puan kazanabilirsiniz. Her QR kod okutma için 1 puan kazanırsınız.'),
                 ),
                 _buildHelpItem(
-                  'Puanlarımı nasıl kullanırım?',
-                  'Puan Kullan sekmesinden ürünleri görüntüleyebilir ve puanlarınızla ürün talep edebilirsiniz.',
+                  context.t('Puanlarımı nasıl kullanırım?'),
+                  context.t('Puan Kullan sekmesinden ürünleri görüntüleyebilir ve puanlarınızla ürün talep edebilirsiniz.'),
                 ),
                 _buildHelpItem(
-                  'Kampanyalar nasıl çalışır?',
-                  'Kampanyalar sekmesinden aktif kampanyaları görüntüleyebilir ve kampanya QR kodları oluşturabilirsiniz.',
+                  context.t('Kampanyalar nasıl çalışır?'),
+                  context.t('Kampanyalar sekmesinden aktif kampanyaları görüntüleyebilir ve kampanya QR kodları oluşturabilirsiniz.'),
                 ),
                 _buildHelpItem(
-                  'Şubeleriniz nerede?',
-                  'Şubelerimiz sekmesinden tüm şube lokasyonlarını ve iletişim bilgilerini görüntüleyebilirsiniz.',
+                  context.t('Şubeleriniz nerede?'),
+                  context.t('Şubelerimiz sekmesinden tüm şube lokasyonlarını ve iletişim bilgilerini görüntüleyebilirsiniz.'),
                 ),
                 const SizedBox(height: 16),
-                const Text(
-                  'İletişim',
-                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                Text(
+                  context.t('İletişim'),
+                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
                 ),
                 const SizedBox(height: 8),
-                const Text('E-posta: info@reevpoints.tr'),
-                const Text('Telefon: +90 (212) 123 45 67'),
+                const Text('E-posta: info@reevcoffee.com'),
+                const Text('Telefon: +90 (0850) 304 07 07'),
               ],
             ),
           ),
@@ -805,7 +673,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
         actions: [
           TextButton(
             onPressed: () => Navigator.of(context).pop(),
-            child: const Text('Kapat'),
+            child: Text(context.t('Kapat')),
           ),
         ],
       ),
@@ -852,7 +720,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
           color: AppTheme.primaryColor,
         ),
         title: Text(
-          title,
+          context.t(title),
           style: Theme.of(context).textTheme.bodyLarge?.copyWith(
             color: Colors.black87,
           ),
@@ -870,22 +738,20 @@ class _ProfileScreenState extends State<ProfileScreen> {
   void _showLanguageDialog() {
     showDialog(
       context: context,
-      builder: (context) => AlertDialog(
+      builder: (dialogContext) => AlertDialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: const Text('Dil Seçin'),
+        title: Text(dialogContext.t('Dil Seçin')),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             _buildLanguageOption('🇹🇷', 'Türkçe', 'tr'),
             _buildLanguageOption('🇺🇸', 'English', 'en'),
-            _buildLanguageOption('🇷🇺', 'Русский', 'ru'),
-            _buildLanguageOption('🇩🇪', 'Deutsch', 'de'),
           ],
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: const Text('İptal'),
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: Text(dialogContext.t('İptal')),
           ),
         ],
       ),
@@ -898,8 +764,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
       title: Text(name),
       onTap: () {
         Navigator.of(context).pop();
+        Provider.of<LocaleService>(context, listen: false).setLocale(code);
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('$name seçildi')),
+          SnackBar(content: Text(LocaleService.translate('Dil güncellendi'))),
         );
       },
     );
@@ -911,21 +778,21 @@ class _ProfileScreenState extends State<ProfileScreen> {
       builder: (context) => AlertDialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         title: const Text('REEV Points'),
-        content: const Column(
+        content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('Versiyon: 1.0.0'),
-            SizedBox(height: 8),
-            Text('REEV Coffee sadakat programı mobil uygulaması'),
-            SizedBox(height: 16),
-            Text('© 2024 REEV Coffee'),
+            Text(context.t('Versiyon: {version}', {'version': '1.1.9'})),
+            const SizedBox(height: 8),
+            Text(context.t('REEV Coffee sadakat programı mobil uygulaması')),
+            const SizedBox(height: 16),
+            const Text('© 2024 REEV Coffee'),
           ],
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(context).pop(),
-            child: const Text('Tamam'),
+            child: Text(context.t('Tamam')),
           ),
         ],
       ),
@@ -942,7 +809,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
       context: context,
       builder: (context) => AlertDialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: const Text('Şifre Değiştir'),
+        title: Text(context.t('Şifre Değiştir')),
         content: Form(
           key: _changePasswordFormKey,
           child: Column(
@@ -951,13 +818,13 @@ class _ProfileScreenState extends State<ProfileScreen> {
               TextFormField(
                 controller: _currentPasswordController,
                 obscureText: true,
-                decoration: const InputDecoration(
-                  labelText: 'Mevcut Şifre',
-                  prefixIcon: Icon(Icons.lock_outline),
+                decoration: InputDecoration(
+                  labelText: context.t('Mevcut Şifre'),
+                  prefixIcon: const Icon(Icons.lock_outline),
                 ),
                 validator: (value) {
                   if (value == null || value.isEmpty) {
-                    return 'Mevcut şifrenizi girin';
+                    return LocaleService.translate('Mevcut şifrenizi girin');
                   }
                   return null;
                 },
@@ -966,16 +833,17 @@ class _ProfileScreenState extends State<ProfileScreen> {
               TextFormField(
                 controller: _newPasswordController,
                 obscureText: true,
-                decoration: const InputDecoration(
-                  labelText: 'Yeni Şifre',
-                  prefixIcon: Icon(Icons.lock),
+                decoration: InputDecoration(
+                  labelText: context.t('Yeni Şifre'),
+                  prefixIcon: const Icon(Icons.lock),
                 ),
                 validator: (value) {
                   if (value == null || value.isEmpty) {
-                    return 'Yeni şifrenizi girin';
+                    return LocaleService.translate('Yeni şifrenizi girin');
                   }
                   if (value.length < 6) {
-                    return 'Şifre en az 6 karakter olmalıdır';
+                    return LocaleService.translate(
+                        'Şifre en az 6 karakter olmalıdır');
                   }
                   return null;
                 },
@@ -984,16 +852,17 @@ class _ProfileScreenState extends State<ProfileScreen> {
               TextFormField(
                 controller: _confirmPasswordController,
                 obscureText: true,
-                decoration: const InputDecoration(
-                  labelText: 'Yeni Şifre (Tekrar)',
-                  prefixIcon: Icon(Icons.lock),
+                decoration: InputDecoration(
+                  labelText: context.t('Yeni Şifre (Tekrar)'),
+                  prefixIcon: const Icon(Icons.lock),
                 ),
                 validator: (value) {
                   if (value == null || value.isEmpty) {
-                    return 'Yeni şifrenizi tekrar girin';
+                    return LocaleService.translate(
+                        'Yeni şifrenizi tekrar girin');
                   }
                   if (value != _newPasswordController.text) {
-                    return 'Şifreler eşleşmiyor';
+                    return LocaleService.translate('Şifreler eşleşmiyor');
                   }
                   return null;
                 },
@@ -1004,7 +873,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
         actions: [
           TextButton(
             onPressed: () => Navigator.of(context).pop(),
-            child: const Text('İptal'),
+            child: Text(context.t('İptal')),
           ),
           ElevatedButton(
             onPressed: _isChangingPassword ? null : _changePassword,
@@ -1014,7 +883,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     height: 20,
                     child: CircularProgressIndicator(strokeWidth: 2),
                   )
-                : const Text('Değiştir'),
+                : Text(context.t('Değiştir')),
           ),
         ],
       ),
@@ -1051,13 +920,15 @@ class _ProfileScreenState extends State<ProfileScreen> {
       if (response['success'] == true && mounted) {
         Navigator.of(context).pop(); // Dialog'u kapat
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Şifreniz başarıyla değiştirildi'),
+          SnackBar(
+            content: Text(LocaleService.translate(
+                'Şifreniz başarıyla değiştirildi')),
             backgroundColor: Colors.green,
           ),
         );
       } else if (mounted) {
-        final errorMessage = response['error'] ?? 'Şifre değiştirilemedi';
+        final errorMessage = response['error'] ??
+            LocaleService.translate('Şifre değiştirilemedi');
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(errorMessage),
@@ -1070,7 +941,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Şifre değiştirirken hata: $e'),
+            content: Text(LocaleService.translate(
+                'Şifre değiştirirken hata: {error}', {'error': '$e'})),
             backgroundColor: Colors.red,
           ),
         );
@@ -1089,7 +961,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
       context: context,
       builder: (dialogContext) => AlertDialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: const Text('Hesabımı Sil'),
+        title: Text(dialogContext.t('Hesabımı Sil')),
         content: SingleChildScrollView(
           child: Form(
             key: _deleteAccountFormKey,
@@ -1097,22 +969,22 @@ class _ProfileScreenState extends State<ProfileScreen> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text(
-                  'Hesabınızı sildiğinizde puanlarınız, işlem geçmişiniz ve tüm '
-                  'kişisel verileriniz kalıcı olarak silinir. Bu işlem geri alınamaz.',
-                  style: TextStyle(color: Colors.black87),
+                Text(
+                  dialogContext.t('Hesabınızı sildiğinizde puanlarınız, işlem geçmişiniz ve tüm kişisel verileriniz kalıcı olarak silinir. Bu işlem geri alınamaz.'),
+                  style: const TextStyle(color: Colors.black87),
                 ),
                 const SizedBox(height: 16),
                 TextFormField(
                   controller: _deleteAccountPasswordController,
                   obscureText: true,
-                  decoration: const InputDecoration(
-                    labelText: 'Şifreniz',
-                    prefixIcon: Icon(Icons.lock_outline),
+                  decoration: InputDecoration(
+                    labelText: dialogContext.t('Şifreniz'),
+                    prefixIcon: const Icon(Icons.lock_outline),
                   ),
                   validator: (value) {
                     if (value == null || value.isEmpty) {
-                      return 'Onaylamak için şifrenizi girin';
+                      return LocaleService.translate(
+                          'Onaylamak için şifrenizi girin');
                     }
                     return null;
                   },
@@ -1124,7 +996,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
         actions: [
           TextButton(
             onPressed: () => Navigator.of(dialogContext).pop(),
-            child: const Text('İptal'),
+            child: Text(dialogContext.t('İptal')),
           ),
           ElevatedButton(
             onPressed: _isDeletingAccount ? null : _deleteAccount,
@@ -1138,7 +1010,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       color: Colors.white,
                     ),
                   )
-                : const Text('Hesabımı Kalıcı Olarak Sil'),
+                : Text(dialogContext.t('Hesabımı Kalıcı Olarak Sil')),
           ),
         ],
       ),
@@ -1174,14 +1046,16 @@ class _ProfileScreenState extends State<ProfileScreen> {
             (route) => false,
           );
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('Hesabınız başarıyla silindi'),
+            SnackBar(
+              content: Text(LocaleService.translate(
+                  'Hesabınız başarıyla silindi')),
               backgroundColor: Colors.green,
             ),
           );
         }
       } else if (mounted) {
-        final errorMessage = response['error'] ?? 'Hesap silinemedi';
+        final errorMessage = response['error'] ??
+            LocaleService.translate('Hesap silinemedi');
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(errorMessage),
@@ -1194,7 +1068,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Hesap silinirken hata: $e'),
+            content: Text(LocaleService.translate(
+                'Hesap silinirken hata: {error}', {'error': '$e'})),
             backgroundColor: Colors.red,
           ),
         );
@@ -1211,12 +1086,13 @@ class _ProfileScreenState extends State<ProfileScreen> {
       context: context,
       builder: (context) => AlertDialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: const Text('Çıkış Yap'),
-        content: const Text('Hesabınızdan çıkış yapmak istediğinizden emin misiniz?'),
+        title: Text(context.t('Çıkış Yap')),
+        content: Text(context.t(
+            'Hesabınızdan çıkış yapmak istediğinizden emin misiniz?')),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(context).pop(),
-            child: const Text('İptal'),
+            child: Text(context.t('İptal')),
           ),
           ElevatedButton(
             onPressed: () async {
@@ -1228,76 +1104,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
               }
             },
             style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
-            child: const Text('Çıkış Yap'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildBottomNavigationBar() {
-    return Container(
-      decoration: BoxDecoration(
-        color: AppTheme.cardBg,
-        border: Border(top: BorderSide(color: AppTheme.cardBorder)),
-      ),
-      child: BottomNavigationBar(
-        type: BottomNavigationBarType.fixed,
-        backgroundColor: Colors.transparent,
-        elevation: 0,
-        selectedItemColor: AppTheme.primaryColor,
-        unselectedItemColor: Colors.black54,
-        currentIndex: 0, // Ana sayfa seçili göster
-        onTap: (index) {
-          switch (index) {
-            case 0:
-              Navigator.of(context).pushReplacementNamed('/dashboard');
-              break;
-            case 1:
-              Navigator.of(context).pushReplacementNamed('/campaigns');
-              break;
-            case 2:
-              _generateDashboardQR();
-              break;
-            case 3:
-              Navigator.of(context).pushReplacementNamed('/redeem');
-              break;
-            case 4:
-              Navigator.of(context).pushNamed('/wheel');
-              break;
-            case 5:
-              Navigator.of(context).push(
-                MaterialPageRoute(
-                  builder: (context) => const BranchesScreen(),
-                ),
-              );
-              break;
-          }
-        },
-        items: const [
-          BottomNavigationBarItem(
-            icon: Icon(Icons.home),
-            label: 'Ana Sayfa',
-          ),
-          BottomNavigationBarItem(
-            icon: Icon(Icons.campaign),
-            label: 'Kampanyalar',
-          ),
-          BottomNavigationBarItem(
-            icon: Icon(Icons.qr_code),
-            label: 'QR Oluştur',
-          ),
-          BottomNavigationBarItem(
-            icon: Icon(Icons.redeem),
-            label: 'Puan Kullan',
-          ),
-          BottomNavigationBarItem(
-            icon: Icon(Icons.casino),
-            label: 'Şans Çarkı',
-          ),
-          BottomNavigationBarItem(
-            icon: Icon(Icons.store),
-            label: 'Şubelerimiz',
+            child: Text(context.t('Çıkış Yap')),
           ),
         ],
       ),

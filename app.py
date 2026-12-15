@@ -21,8 +21,14 @@ from openpyxl.styles import Font, Alignment
 from pywebpush import webpush, WebPushException
 import random
 import string
+import re
+import hmac
+import hashlib
+from decimal import Decimal, InvalidOperation
+import requests as external_requests
+import time
 
-load_dotenv()
+load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), '.env'))
 
 # Türkiye saat dilimi (UTC+3)
 TURKEY_TZ = pytz.timezone('Etc/GMT-3')
@@ -32,8 +38,15 @@ def get_turkey_time():
     return datetime.now(TURKEY_TZ)
 
 app = Flask(__name__)
-app.config['SECRET_KEY'] = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-production')
-app.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite:///cafe_loyalty.db'
+# IIS/wfastcgi yalnızca app.py ve web.config değişikliklerinde worker'ı yeniden başlatır;
+# templates/*.html değişiklikleri izlenmez. Bu yüzden Jinja şablonlarının her istekte
+# güncel olup olmadığı kontrol edilsin (küçük bir dosya mtime kontrolü maliyeti karşılığında).
+app.config['TEMPLATES_AUTO_RELOAD'] = True
+app.config['SECRET_KEY'] = os.environ.get('SECRET_KEY') or secrets.token_urlsafe(48)
+_database_url = os.environ.get('DATABASE_URL')
+if not _database_url:
+    raise RuntimeError('DATABASE_URL ortam değişkeni .env dosyasında bulunamadı! PostgreSQL bağlantı adresi gerekli.')
+app.config['SQLALCHEMY_DATABASE_URI'] = _database_url
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
 
 # UTF-8 encoding configuration for Turkish characters
@@ -41,8 +54,9 @@ app.config['JSON_AS_ASCII'] = False
 app.config['JSON_SORT_KEYS'] = False
 
 # CORS configuration for Flutter mobile app
-CORS(app, 
-     origins=["http://localhost:*", "http://127.0.0.1:*", "http://192.168.*.*:*"],
+CORS(app,
+     origins=["http://localhost:*", "http://127.0.0.1:*", "http://192.168.*.*:*",
+              "https://reevpoints.tr", "https://www.reevpoints.tr"],
      methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
      allow_headers=["Content-Type", "Authorization", "Accept"],
      supports_credentials=True)
@@ -65,8 +79,9 @@ app.config['MAIL_USE_SSL'] = os.environ.get('MAIL_USE_SSL', 'False').lower() == 
 app.config['MAIL_USERNAME'] = os.environ.get('MAIL_USERNAME')
 app.config['MAIL_PASSWORD'] = os.environ.get('MAIL_PASSWORD')
 app.config['MAIL_DEFAULT_SENDER'] = os.environ.get('MAIL_USERNAME')
-app.config['UPLOAD_FOLDER'] = 'static/uploads'
-app.config['MAX_CONTENT_LENGTH'] = 16 * 1024 * 1024  # 16MB max file size
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+app.config['UPLOAD_FOLDER'] = os.path.join(BASE_DIR, 'static', 'uploads')
+app.config['MAX_CONTENT_LENGTH'] = 100 * 1024 * 1024  # 100MB max file size (login arka plan videosu için)
 # Dış linkler için temel alan adı (örn. şifre sıfırlama linki)
 app.config['BASE_URL'] = os.environ.get('BASE_URL', 'https://reevpoints.tr')
 
@@ -87,6 +102,7 @@ app.config['MAIL_ASCII_ATTACHMENTS'] = False
 app.config['MAIL_DEFAULT_CHARSET'] = 'utf-8'
 
 db = SQLAlchemy(app)
+
 login_manager = LoginManager()
 login_manager.init_app(app)
 login_manager.login_view = 'login'
@@ -118,13 +134,16 @@ class User(UserMixin, db.Model):
     id = db.Column(db.Integer, primary_key=True)
     name = db.Column(db.String(100), nullable=False)
     email = db.Column(db.String(100), unique=True, nullable=False)
-    phone = db.Column(db.String(20), nullable=False)
+    phone = db.Column(db.String(30), nullable=False)
     password_hash = db.Column(db.String(200), nullable=False)
     points = db.Column(db.Integer, default=0)
+    wheel_grant_count = db.Column(db.Integer, default=0)  # Kampanyadan kazanılan çark hakları
     is_admin = db.Column(db.Boolean, default=False)
     language = db.Column(db.String(5), default='tr')
     is_verified = db.Column(db.Boolean, default=False)
     verification_code = db.Column(db.String(6))
+    verification_attempts = db.Column(db.Integer, default=0)
+    verification_expires_at = db.Column(db.DateTime, nullable=True)
     auth_token = db.Column(db.String(100), unique=True, nullable=True)
     preferred_branch_id = db.Column(db.Integer, db.ForeignKey('branch.id'), nullable=True)
     created_at = db.Column(db.DateTime, default=get_turkey_time)
@@ -143,6 +162,8 @@ class User(UserMixin, db.Model):
     
     def generate_verification_code(self):
         self.verification_code = ''.join(random.choices(string.digits, k=6))
+        self.verification_attempts = 0
+        self.verification_expires_at = get_turkey_time().replace(tzinfo=None) + timedelta(minutes=15)
         return self.verification_code
     
     def generate_auth_token(self):
@@ -160,6 +181,7 @@ class Branch(db.Model):
     working_hours = db.Column(db.String(100))  # Çalışma saatleri
     is_active = db.Column(db.Boolean, default=True)
     created_at = db.Column(db.DateTime, default=get_turkey_time)
+    reev_pasta_api_key = db.Column(db.String(200), nullable=True)  # ReevPasta şube API anahtarı
     scanned_qrs = db.relationship('CustomerQR', backref='scanning_branch', lazy=True, overlaps="scanned_qr_codes")
 
 class Transaction(db.Model):
@@ -229,7 +251,11 @@ class ProductRedemption(db.Model):
 class ProductRating(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     user_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=False)
-    product_id = db.Column(db.Integer, db.ForeignKey('product.id'), nullable=False)
+    # NOT: product_id gerçek bir product.id olabileceği gibi, aynı ürünün farklı satın
+    # almalar için ayrı puanlanabilmesini sağlamak amacıyla "sanal" bir değer de olabilir
+    # (virtual_product_id = product_id * 1000000 + redemption_id, bkz. api_rate_product).
+    # Bu nedenle burada gerçek bir foreign key kısıtı OLMAMALI (SQLite'ta da uygulanmıyordu).
+    product_id = db.Column(db.Integer, nullable=False)
     rating = db.Column(db.Integer, nullable=False)  # 1-5 arası puan
     comment = db.Column(db.Text, nullable=True)  # İsteğe bağlı yorum
     created_at = db.Column(db.DateTime, default=get_turkey_time)
@@ -237,7 +263,6 @@ class ProductRating(db.Model):
     
     # İlişkiler
     user = db.relationship('User', backref=db.backref('product_ratings', lazy='dynamic'))
-    product = db.relationship('Product', backref=db.backref('ratings', lazy='dynamic'))
     
     # Unique constraint - bir kullanıcı bir ürünü sadece bir kez puanlayabilir
     __table_args__ = (db.UniqueConstraint('user_id', 'product_id', name='unique_user_product_rating'),)
@@ -256,6 +281,7 @@ class Campaign(db.Model):
     max_usage_per_customer = db.Column(db.Integer, default=1)  # Müşteri başına maksimum kullanım
     total_usage_limit = db.Column(db.Integer, nullable=True)  # Toplam kullanım limiti (None = sınırsız)
     qr_enabled = db.Column(db.Boolean, default=True)  # QR kod kullanımı aktif mi
+    min_purchase_amount = db.Column(db.Float, nullable=True)  # Minimum alışveriş tutarı (None = koşulsuz)
     
     # Şube ilişkisi (many-to-many)
     branches = db.relationship('Branch', secondary='campaign_branches', backref='campaigns')
@@ -269,7 +295,12 @@ class Campaign(db.Model):
     def is_valid(self):
         now = get_turkey_time().replace(tzinfo=None)  # Timezone bilgisini kaldır
         return self.is_active and self.start_date <= now <= self.end_date
-    
+
+    def is_upcoming(self):
+        """Kampanya aktif ve başlangıç tarihi gelecekte mi?"""
+        now = get_turkey_time().replace(tzinfo=None)
+        return self.is_active and self.start_date > now
+
     def get_usage_count(self):
         """Toplam kullanım sayısını döndür"""
         return self.usages.filter_by(is_used=True).count()
@@ -342,6 +373,7 @@ class CampaignUsage(db.Model):
     selected_campaign_product_id = db.Column(db.Integer, db.ForeignKey('campaign_product.id'), nullable=True)  # Seçilen kampanya ürünü
     selected_product_name = db.Column(db.String(200), nullable=True)  # Seçilen ürün adı (yedek olarak)
     selected_product_details = db.Column(db.Text, nullable=True)  # Seçilen ürün detayları (JSON formatında)
+    receipt_no = db.Column(db.String(100), nullable=True)  # Şubenin girdiği adisyon/fiş numarası
     
     # İlişkiler
     customer = db.relationship('User', backref='campaign_usages')
@@ -368,6 +400,38 @@ class CampaignUsage(db.Model):
         
         return True
 
+def campaign_discount_text(discount_type, value, unit='puan'):
+    """Kampanya ürünü için gösterilecek indirim metni"""
+    if discount_type == 'free':
+        return 'Ücretsiz'
+    if discount_type == 'percentage':
+        return f"%{int(value or 0)} indirim"
+    return f"{int(value or 0)} {unit} indirim"
+
+def campaign_product_details(campaign_product):
+    """Seçilen kampanya ürününün adı ve CampaignUsage'a kaydedilecek detayları"""
+    if campaign_product.product_id and campaign_product.product:
+        product = campaign_product.product
+        return product.name, {
+            'type': 'existing_product',
+            'product_id': product.id,
+            'name': product.name,
+            'description': product.description,
+            'original_points': product.points_required,
+            'discount_type': campaign_product.discount_type,
+            'discount_value': campaign_product.discount,
+            'category': product.category if isinstance(product.category, str) else (product.category.name if product.category else 'Kategori Yok')
+        }
+    return campaign_product.product_name, {
+        'type': 'manual_product',
+        'name': campaign_product.product_name,
+        'description': campaign_product.product_description,
+        'original_price': campaign_product.original_price,
+        'campaign_price': campaign_product.campaign_price,
+        'discount_type': campaign_product.discount_type,
+        'discount_value': campaign_product.discount_value
+    }
+
 # Çark Ödülü Modeli
 class WheelPrize(db.Model):
     id = db.Column(db.Integer, primary_key=True)
@@ -378,9 +442,18 @@ class WheelPrize(db.Model):
     color = db.Column(db.String(7), default='#8B5E3C')  # Çark diliminin rengi (hex)
     weight = db.Column(db.Integer, default=1)  # Kazanma olasılığı ağırlığı (yüksek = daha olası)
     is_active = db.Column(db.Boolean, default=True)
+    campaign_key = db.Column(db.String(20), nullable=True)  # None = normal çark, 'kahve_gunu'/'yilbasi' = kampanya havuzu
+    stock = db.Column(db.Integer, nullable=True)  # None = sınırsız; 0'a düşünce çarkta görünmez
+    required_info = db.Column(db.String(100), nullable=True)  # İstenen bilgiler (virgülle): name,phone,address,note
     created_at = db.Column(db.DateTime, default=get_turkey_time)
 
     product = db.relationship('Product')
+
+    def required_info_list(self):
+        """İstenen bilgi alanlarının listesi"""
+        if not self.required_info:
+            return []
+        return [f.strip() for f in self.required_info.split(',') if f.strip()]
 
     def to_dict(self):
         image_url = None
@@ -396,6 +469,9 @@ class WheelPrize(db.Model):
             'image_url': image_url,
             'color': self.color,
             'weight': self.weight,
+            'campaign_key': self.campaign_key,
+            'stock': self.stock,
+            'required_info': self.required_info_list(),
             'is_active': self.is_active,
             'created_at': self.created_at.isoformat() if self.created_at else None
         }
@@ -408,13 +484,15 @@ class WheelSpin(db.Model):
     week_start = db.Column(db.Date, nullable=False)  # O haftanın Pazartesi tarihi
     points_awarded = db.Column(db.Integer, default=0)
     product_redemption_id = db.Column(db.Integer, db.ForeignKey('product_redemption.id'), nullable=True)
+    delivery_info = db.Column(db.Text, nullable=True)  # Teslimat için istenen müşteri bilgileri (JSON)
+    delivery_status = db.Column(db.String(20), nullable=True)  # None/'not_required', 'pending_info', 'shipped', 'delivered'
+    gift_confirmation_code = db.Column(db.String(10), nullable=True)  # Anlık teslim hediyesi onay kodu
+    gift_qr_code = db.Column(db.String(100), nullable=True)  # Anlık teslim hediyesi QR verisi
     spun_at = db.Column(db.DateTime, default=get_turkey_time)
 
     user = db.relationship('User', backref='wheel_spins')
     prize = db.relationship('WheelPrize')
     redemption = db.relationship('ProductRedemption')
-
-    __table_args__ = (db.UniqueConstraint('user_id', 'week_start', name='unique_user_week_spin'),)
 
     def to_dict(self):
         return {
@@ -457,6 +535,198 @@ class Message(db.Model):
             self.read_at = get_turkey_time()
             db.session.commit()
 
+# Duyuru Modeli (uygulama açılışında ana sayfada gösterilen bildirimler)
+class Announcement(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    title = db.Column(db.String(200), nullable=False)
+    body = db.Column(db.Text, nullable=False)
+    image_filename = db.Column(db.String(200), nullable=True)
+    action_type = db.Column(db.String(20), default='none')  # 'none', 'page', 'url'
+    action_value = db.Column(db.String(500), nullable=True)  # sayfa rotası veya harici URL
+    is_active = db.Column(db.Boolean, default=True)
+    created_at = db.Column(db.DateTime, default=get_turkey_time)
+
+    views = db.relationship('AnnouncementView', backref='announcement', cascade='all, delete-orphan')
+
+    def to_dict(self, base_url=''):
+        return {
+            'id': self.id,
+            'title': self.title,
+            'body': self.body,
+            'image_url': f"{base_url}static/uploads/{self.image_filename}" if self.image_filename else None,
+            'action_type': self.action_type or 'none',
+            'action_value': self.action_value,
+            'created_at': self.created_at.isoformat() if self.created_at else None
+        }
+
+# Duyuruyu görüntüleyen kullanıcı takibi (her kullanıcıya bir kez gösterilir)
+class AnnouncementView(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    announcement_id = db.Column(db.Integer, db.ForeignKey('announcement.id'), nullable=False)
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=False)
+    viewed_at = db.Column(db.DateTime, default=get_turkey_time)
+
+# Ana sayfadaki "Bizden Haberler" bölümü için haber kaydı
+class News(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    title = db.Column(db.String(200), nullable=True)
+    body = db.Column(db.Text, nullable=False)
+    image_filename = db.Column(db.String(200), nullable=True)  # eski tek görsel alanı
+    action_type = db.Column(db.String(20), default='none')  # 'none', 'page', 'url'
+    action_value = db.Column(db.String(500), nullable=True)  # sayfa rotası veya harici URL
+    is_active = db.Column(db.Boolean, default=True)
+    created_at = db.Column(db.DateTime, default=get_turkey_time)
+
+    images = db.relationship(
+        'NewsImage', backref='news', cascade='all, delete-orphan',
+        order_by='NewsImage.sort_order'
+    )
+
+    def image_filenames(self):
+        """Yeni çoklu görseller; yoksa eski tek görsel alanına düşer"""
+        names = [img.image_filename for img in self.images]
+        if not names and self.image_filename:
+            names = [self.image_filename]
+        return names
+
+    def to_dict(self, base_url=''):
+        filenames = self.image_filenames()
+        return {
+            'id': self.id,
+            'title': self.title,
+            'body': self.body,
+            'image_url': f"{base_url}static/uploads/{filenames[0]}" if filenames else None,
+            'image_urls': [f"{base_url}static/uploads/{f}" for f in filenames],
+            'action_type': self.action_type or 'none',
+            'action_value': self.action_value,
+            'created_at': self.created_at.isoformat() if self.created_at else None
+        }
+
+# Habere ait görseller (birden fazla, sıralı)
+class NewsImage(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    news_id = db.Column(db.Integer, db.ForeignKey('news.id'), nullable=False)
+    image_filename = db.Column(db.String(200), nullable=False)
+    sort_order = db.Column(db.Integer, default=0)
+
+# Mağaza: uygulama içinden satılan paketli ürünler
+class ShopProduct(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    name = db.Column(db.String(200), nullable=False)
+    description = db.Column(db.Text, nullable=True)
+    price = db.Column(db.Numeric(10, 2), nullable=False)  # TL
+    stock = db.Column(db.Integer, nullable=True)  # None = sınırsız
+    image_filename = db.Column(db.String(200), nullable=True)
+    is_active = db.Column(db.Boolean, default=True)
+    sort_order = db.Column(db.Integer, default=0)
+    created_at = db.Column(db.DateTime, default=get_turkey_time)
+
+    def to_dict(self, base_url=''):
+        return {
+            'id': self.id,
+            'name': self.name,
+            'description': self.description or '',
+            'price': float(self.price),
+            'stock': self.stock,
+            'in_stock': self.stock is None or self.stock > 0,
+            'image_url': f"{base_url}static/uploads/{self.image_filename}" if self.image_filename else None,
+        }
+
+# Mağaza sipariş durumları (kod -> admin/mobil etiketi)
+SHOP_ORDER_STATUSES = {
+    'pending_payment': 'Ödeme Bekleniyor',
+    'failed': 'Ödeme Başarısız',
+    'paid': 'Ödendi',
+    'preparing': 'Hazırlanıyor',
+    'shipped': 'Kargoya Verildi',
+    'delivered': 'Teslim Edildi',
+    'cancelled': 'İptal Edildi',
+}
+# Ödemesi alınmış siparişlerde adminin seçebileceği durumlar
+SHOP_ORDER_ADMIN_STATUSES = ('paid', 'preparing', 'shipped', 'delivered', 'cancelled')
+
+class ShopOrder(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    merchant_oid = db.Column(db.String(64), unique=True, nullable=False)  # PayTR sipariş numarası
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=False)
+    status = db.Column(db.String(20), nullable=False, default='pending_payment')
+    total_amount = db.Column(db.Numeric(10, 2), nullable=False)
+    recipient_name = db.Column(db.String(100), nullable=False)
+    phone = db.Column(db.String(30), nullable=False)
+    contact_email = db.Column(db.String(120), nullable=True)  # Sipariş iletişim e-postası (kullanıcı hesabından farklı olabilir)
+    tc_kimlik_no = db.Column(db.String(11), nullable=True)  # Opsiyonel TC Kimlik No
+    city = db.Column(db.String(60), nullable=False)
+    district = db.Column(db.String(60), nullable=False)
+    neighborhood = db.Column(db.String(100), nullable=True)  # Mahalle
+    address = db.Column(db.Text, nullable=False)
+    note = db.Column(db.Text, nullable=True)
+    tracking_company = db.Column(db.String(60), nullable=True)
+    tracking_number = db.Column(db.String(60), nullable=True)
+    failed_reason = db.Column(db.String(300), nullable=True)
+    is_test = db.Column(db.Boolean, default=False)  # PayTR test modunda ödendi
+    # Sözleşme kabul alanları
+    accepted_distance_sales = db.Column(db.Boolean, default=False)  # Mesafeli satış sözleşmesi
+    accepted_pre_info = db.Column(db.Boolean, default=False)  # Ön bilgilendirme formu
+    contract_accepted_at = db.Column(db.DateTime, nullable=True)  # Sözleşme kabul tarihi
+    # Fatura bilgileri
+    wants_invoice = db.Column(db.Boolean, default=False)  # Fatura istiyor mu
+    invoice_company_name = db.Column(db.String(200), nullable=True)  # Firma ünvanı
+    invoice_tax_office = db.Column(db.String(100), nullable=True)  # Vergi dairesi
+    invoice_tax_number = db.Column(db.String(50), nullable=True)  # Vergi numarası
+    invoice_tax_id = db.Column(db.String(50), nullable=True)  # Vergi kimlik numarası
+    created_at = db.Column(db.DateTime, default=get_turkey_time)
+    paid_at = db.Column(db.DateTime, nullable=True)
+    shipped_at = db.Column(db.DateTime, nullable=True)
+
+    user = db.relationship('User', backref='shop_orders')
+    items = db.relationship('ShopOrderItem', backref='order', cascade='all, delete-orphan')
+
+    @property
+    def status_label(self):
+        return SHOP_ORDER_STATUSES.get(self.status, self.status)
+
+    def to_dict(self):
+        return {
+            'id': self.id,
+            'status': self.status,
+            'status_label': self.status_label,
+            'total_amount': float(self.total_amount),
+            'recipient_name': self.recipient_name,
+            'phone': self.phone,
+            'contact_email': self.contact_email or '',
+            'tc_kimlik_no': self.tc_kimlik_no or '',
+            'city': self.city,
+            'district': self.district,
+            'neighborhood': self.neighborhood or '',
+            'address': self.address,
+            'note': self.note or '',
+            'tracking_company': self.tracking_company,
+            'tracking_number': self.tracking_number,
+            'accepted_distance_sales': self.accepted_distance_sales,
+            'accepted_pre_info': self.accepted_pre_info,
+            'contract_accepted_at': self.contract_accepted_at.isoformat() if self.contract_accepted_at else None,
+            'wants_invoice': self.wants_invoice,
+            'invoice_company_name': self.invoice_company_name or '',
+            'invoice_tax_office': self.invoice_tax_office or '',
+            'invoice_tax_number': self.invoice_tax_number or '',
+            'invoice_tax_id': self.invoice_tax_id or '',
+            'created_at': self.created_at.isoformat() if self.created_at else None,
+            'items': [{
+                'product_id': i.product_id,
+                'name': i.product_name,
+                'unit_price': float(i.unit_price),
+                'quantity': i.quantity,
+            } for i in self.items],
+        }
+
+class ShopOrderItem(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    order_id = db.Column(db.Integer, db.ForeignKey('shop_order.id'), nullable=False)
+    product_id = db.Column(db.Integer, db.ForeignKey('shop_product.id'), nullable=True)  # ürün silinirse None
+    product_name = db.Column(db.String(200), nullable=False)  # sipariş anındaki ad
+    unit_price = db.Column(db.Numeric(10, 2), nullable=False)  # sipariş anındaki fiyat
+    quantity = db.Column(db.Integer, nullable=False)
+
 # Şifre Sıfırlama İstek Modeli
 class PasswordResetRequest(db.Model):
     id = db.Column(db.Integer, primary_key=True)
@@ -464,6 +734,7 @@ class PasswordResetRequest(db.Model):
     email = db.Column(db.String(100), nullable=False)
     token = db.Column(db.String(64), unique=True, nullable=False)
     is_used = db.Column(db.Boolean, default=False)
+    attempts = db.Column(db.Integer, default=0)  # yanlış kod deneme sayısı
     created_at = db.Column(db.DateTime, default=get_turkey_time)
     expires_at = db.Column(db.DateTime, nullable=False)
     used_at = db.Column(db.DateTime, nullable=True)
@@ -655,7 +926,17 @@ def is_branch_logged_in():
 
 def get_current_branch():
     if is_branch_logged_in():
-        return Branch.query.get(session['branch_id'])
+        try:
+            # Legacy Query.get() yerine modern API + expire öncesi
+            db.session.expire_on_commit = False
+            branch = db.session.get(Branch, session['branch_id'])
+            if branch is None:
+                print(f"[DEBUG get_current_branch] Branch bulunamadı, id={session.get('branch_id')}", flush=True)
+            return branch
+        except Exception as e:
+            print(f"[DEBUG get_current_branch] Hata: {e}", flush=True)
+            db.session.rollback()
+            return None
     return None
 
 def get_unviewed_surveys_count(user_id):
@@ -687,94 +968,102 @@ def get_unviewed_surveys_count(user_id):
         print(f"Error getting unviewed surveys count: {e}")
         return 0
 
+VERIFICATION_MAX_ATTEMPTS = 5
+
+def _check_verification_code(user, code):
+    """E-posta doğrulama kodunu kontrol eder. (başarılı, hata_mesajı) döner.
+    Kod süresi dolmuşsa veya 5 kez yanlış denenmişse kodu geçersiz kılar."""
+    if not user.verification_code:
+        return False, 'Doğrulama kodu bulunamadı. Lütfen yeni kod isteyin.'
+    expires = user.verification_expires_at
+    if expires and get_turkey_time().replace(tzinfo=None) > expires.replace(tzinfo=None):
+        return False, 'Doğrulama kodunun süresi doldu. Lütfen yeni kod isteyin.'
+    if (user.verification_attempts or 0) >= VERIFICATION_MAX_ATTEMPTS:
+        user.verification_code = None
+        db.session.commit()
+        return False, 'Çok fazla hatalı deneme yapıldı. Lütfen yeni kod isteyin.'
+    if user.verification_code != str(code).strip():
+        user.verification_attempts = (user.verification_attempts or 0) + 1
+        db.session.commit()
+        return False, 'Doğrulama kodu hatalı!'
+    return True, None
+
 # E-posta gönderme fonksiyonu
 def send_verification_email(user):
     try:
         import smtplib
         from email.mime.text import MIMEText
         from email.mime.multipart import MIMEMultipart
+        from email.header import Header
+        import html as html_lib
         import re
-        
-        # Clean user data completely - remove all non-ASCII characters
-        def clean_text(text):
-            if not text:
-                return "User"
-            # Replace Turkish characters with ASCII equivalents
-            replacements = {
-                'ş': 's', 'Ş': 'S', 'ğ': 'g', 'Ğ': 'G', 'ü': 'u', 'Ü': 'U',
-                'ö': 'o', 'Ö': 'O', 'ç': 'c', 'Ç': 'C', 'ı': 'i', 'İ': 'I'
-            }
-            for tr_char, en_char in replacements.items():
-                text = text.replace(tr_char, en_char)
-            # Remove any remaining non-ASCII characters
-            return re.sub(r'[^\x00-\x7F]+', '', text)
-        
-        clean_email = clean_text(user.email)
-        clean_name = clean_text(user.name) if user.name else 'User'
-        
+
+        clean_email = user.email.strip() if user.email else ''
+        clean_name = html_lib.escape(user.name.strip()) if user.name and user.name.strip() else 'Kullanıcı'
+
         # Create message using standard email library
         msg = MIMEMultipart('alternative')
-        msg['Subject'] = 'REEV Coffee - Account Verification'
+        msg['Subject'] = Header('REEV Coffee - Hesap Doğrulama', 'utf-8')
         msg['From'] = app.config['MAIL_USERNAME']
         msg['To'] = clean_email
-        
+
         # Create text content
-        body_text = f'''Hello {clean_name},
+        body_text = f'''Merhaba {clean_name},
 
-Welcome to REEV Coffee! Please use the verification code below to activate your account:
+REEV COFFEE üyeliğinizi aktifleştirmek için aşağıdaki doğrulama kodunu kullanın:
 
-Verification Code: {user.verification_code}
+Doğrulama Kodu: {user.verification_code}
 
-This code will expire in 15 minutes.
+Bu kod 15 dakika geçerlidir.
 
-Best regards,
-REEV Coffee Team'''
-        
+Bu hesabı siz oluşturmadıysanız bu e-postayı yok sayabilirsiniz.
+
+Saygılarımızla,
+REEV COFFEE Ekibi'''
+
         # Create HTML content
         html_content = f'''
         <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
             <div style="background: linear-gradient(135deg, #8B4513, #D2691E); color: white; padding: 30px; text-align: center;">
                 <h1>REEV COFFEE</h1>
-                <h2>Account Verification</h2>
+                <h2>Hesap Doğrulama</h2>
             </div>
             <div style="padding: 30px; background: #f8f9fa;">
-                <p>Hello <strong>{clean_name}</strong>,</p>
-                <p>Welcome to REEV COFFEE loyalty program! Please use the verification code below to activate your account:</p>
-                
+                <p>Merhaba <strong>{clean_name}</strong>,</p>
+                <p>REEV COFFEE sadakat programına hoş geldiniz! Hesabınızı aktifleştirmek için aşağıdaki doğrulama kodunu kullanın:</p>
+
                 <div style="text-align: center; margin: 30px 0;">
                     <div style="background: #fff; border: 2px dashed #8B4513; padding: 20px; display: inline-block; border-radius: 10px;">
                         <h1 style="color: #8B4513; margin: 0; font-size: 2.5rem; letter-spacing: 0.3em;">{user.verification_code}</h1>
                     </div>
                 </div>
-                
-                <p>This code is valid for 15 minutes.</p>
-                <p>If you did not create this account, you can safely ignore this email.</p>
-                
+
+                <p>Bu kod 15 dakika geçerlidir.</p>
+                <p>Bu hesabı siz oluşturmadıysanız bu e-postayı yok sayabilirsiniz.</p>
+
                 <hr style="margin: 30px 0;">
                 <p style="color: #666; font-size: 0.9rem;">
-                    REEV COFFEE Loyalty Program<br>
-                    Earn points with every purchase, get free products with your points!
+                    REEV COFFEE Sadakat Programı<br>
+                    Her alışverişinizde puan kazanın, puanlarınızla ücretsiz ürünler edinin!
                 </p>
             </div>
         </div>
         '''
-        
+
         # Create MIME parts
-        part1 = MIMEText(body_text, 'plain', 'ascii')
-        part2 = MIMEText(html_content, 'html', 'ascii')
-        
+        part1 = MIMEText(body_text, 'plain', 'utf-8')
+        part2 = MIMEText(html_content, 'html', 'utf-8')
+
         msg.attach(part1)
         msg.attach(part2)
-        
+
         # Send using SMTP
         server = smtplib.SMTP(app.config['MAIL_SERVER'], app.config['MAIL_PORT'])
         server.starttls()
         server.login(app.config['MAIL_USERNAME'], app.config['MAIL_PASSWORD'])
-        
+
         print(f"Verification email sending to: {clean_email}")
-        # Convert to string and encode as bytes
-        text = msg.as_string().encode('ascii', 'ignore').decode('ascii')
-        server.sendmail(app.config['MAIL_USERNAME'], [clean_email], text)
+        server.sendmail(app.config['MAIL_USERNAME'], [clean_email], msg.as_bytes())
         server.quit()
         
         print("Verification email sent successfully!")
@@ -805,91 +1094,99 @@ def send_password_reset_email(user, reset_code):
         import re
         
         # Extract reset code from the parameter (it comes as "Reset Code: 123456")
-        if "Reset Code: " in reset_code:
-            code = reset_code.split("Reset Code: ")[1]
-        else:
-            code = reset_code
-        
-        # Clean user data completely - remove all non-ASCII characters
-        def clean_text(text):
-            if not text:
-                return "User"
-            # Replace Turkish characters with ASCII equivalents
-            replacements = {
-                'ş': 's', 'Ş': 'S', 'ğ': 'g', 'Ğ': 'G', 'ü': 'u', 'Ü': 'U',
-                'ö': 'o', 'Ö': 'O', 'ç': 'c', 'Ç': 'C', 'ı': 'i', 'İ': 'I'
-            }
-            for tr_char, en_char in replacements.items():
-                text = text.replace(tr_char, en_char)
-            # Remove any remaining non-ASCII characters
-            return re.sub(r'[^\x00-\x7F]+', '', text)
-        
-        clean_email = clean_text(user.email)
-        clean_name = clean_text(user.name) if user.name else 'User'
-        
+        from email.header import Header
+        is_code = "Reset Code: " in reset_code
+        code = reset_code.split("Reset Code: ")[1] if is_code else reset_code
+
+        import html as html_lib
+
+        clean_email = user.email.strip() if user.email else ''
+        clean_name = html_lib.escape(user.name.strip()) if user.name and user.name.strip() else 'Kullanıcı'
+
         # Create message using standard email library
         msg = MIMEMultipart('alternative')
-        msg['Subject'] = 'REEV Coffee - Password Reset'
+        msg['Subject'] = Header('REEV Coffee - Şifre Sıfırlama', 'utf-8')
         msg['From'] = app.config['MAIL_USERNAME']
         msg['To'] = clean_email
-        
-        # Create text content
-        body_text = f'''Hello {clean_name},
 
-Your password reset request has been received. Please use the code below in the mobile app to set your new password:
+        if is_code:
+            # Mobil uygulama için 6 haneli kod (15 dakika geçerli)
+            body_text = f'''Merhaba {clean_name},
 
-Reset Code: {code}
+Şifre sıfırlama talebiniz alınmıştır. Yeni şifrenizi belirlemek için aşağıdaki kodu mobil uygulamada kullanın:
 
-This code is valid for 15 minutes. If you did not make this request, you can ignore this email.
+Sıfırlama Kodu: {code}
 
-Best regards,
-REEV Coffee Team'''
-        
-        # Create HTML content
-        html_content = f'''
-        <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
-            <div style="background: linear-gradient(135deg, #8B4513, #D2691E); color: white; padding: 30px; text-align: center;">
-                <h1>REEV COFFEE</h1>
-                <h2>Password Reset</h2>
-            </div>
-            <div style="padding: 30px; background: #f8f9fa;">
-                <p>Hello <strong>{clean_name}</strong>,</p>
-                <p>Your password reset request has been received. Please use the code below in the mobile app to set your new password:</p>
-                
+Bu kod 15 dakika geçerlidir. Bu talebi siz yapmadıysanız bu e-postayı yok sayabilirsiniz.
+
+Saygılarımızla,
+REEV COFFEE Ekibi'''
+
+            action_html = f'''
                 <div style="text-align: center; margin: 30px 0;">
                     <div style="background: #fff; border: 2px dashed #8B4513; padding: 20px; display: inline-block; border-radius: 10px;">
                         <h1 style="color: #8B4513; margin: 0; font-size: 2.5rem; letter-spacing: 0.3em;">{code}</h1>
                     </div>
                 </div>
-                
-                <p>This code is valid for 15 minutes.</p>
-                <p>If you did not make this request, you can ignore this email.</p>
-                
+
+                <p>Bu kod 15 dakika geçerlidir.</p>'''
+        else:
+            # Web sitesi için sıfırlama bağlantısı (1 saat geçerli)
+            body_text = f'''Merhaba {clean_name},
+
+Şifre sıfırlama talebiniz alınmıştır. Yeni şifrenizi belirlemek için aşağıdaki bağlantıya tıklayın:
+
+{code}
+
+Bu bağlantı 1 saat geçerlidir. Bu talebi siz yapmadıysanız bu e-postayı yok sayabilirsiniz.
+
+Saygılarımızla,
+REEV COFFEE Ekibi'''
+
+            action_html = f'''
+                <div style="text-align: center; margin: 30px 0;">
+                    <a href="{code}" style="background: #8B4513; color: #fff; padding: 14px 28px; border-radius: 8px; text-decoration: none; font-weight: bold; display: inline-block;">Şifremi Sıfırla</a>
+                </div>
+                <p style="word-break: break-all; color: #666; font-size: 0.85rem;">{code}</p>
+
+                <p>Bu bağlantı 1 saat geçerlidir.</p>'''
+
+        # Create HTML content
+        html_content = f'''
+        <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
+            <div style="background: linear-gradient(135deg, #8B4513, #D2691E); color: white; padding: 30px; text-align: center;">
+                <h1>REEV COFFEE</h1>
+                <h2>Şifre Sıfırlama</h2>
+            </div>
+            <div style="padding: 30px; background: #f8f9fa;">
+                <p>Merhaba <strong>{clean_name}</strong>,</p>
+                <p>Şifre sıfırlama talebiniz alınmıştır. Aşağıdaki adımları izleyerek yeni şifrenizi belirleyebilirsiniz:</p>
+{action_html}
+                <p>Bu talebi siz yapmadıysanız bu e-postayı yok sayabilirsiniz.</p>
+
                 <hr style="margin: 30px 0;">
                 <p style="color: #666; font-size: 0.9rem;">
-                    REEV COFFEE Loyalty Program<br>
-                    Track your points using the mobile app!
+                    REEV COFFEE Sadakat Programı<br>
+                    Puanlarınızı mobil uygulama ile takip edin!
                 </p>
             </div>
         </div>
         '''
-        
+
         # Create MIME parts
-        part1 = MIMEText(body_text, 'plain', 'ascii')
-        part2 = MIMEText(html_content, 'html', 'ascii')
-        
+        part1 = MIMEText(body_text, 'plain', 'utf-8')
+        part2 = MIMEText(html_content, 'html', 'utf-8')
+
         msg.attach(part1)
         msg.attach(part2)
-        
+
         # Send using SMTP
         server = smtplib.SMTP(app.config['MAIL_SERVER'], app.config['MAIL_PORT'])
         server.starttls()
         server.login(app.config['MAIL_USERNAME'], app.config['MAIL_PASSWORD'])
-        
+
         print(f"Password reset email sending to: {clean_email}")
-        # Convert to string and encode as bytes
-        text = msg.as_string().encode('ascii', 'ignore').decode('ascii')
-        server.sendmail(app.config['MAIL_USERNAME'], [clean_email], text)
+        server.sendmail(app.config['MAIL_USERNAME'], [clean_email], msg.as_bytes())
         server.quit()
         
         print("Password reset email sent successfully!")
@@ -903,79 +1200,354 @@ REEV Coffee Team'''
         traceback.print_exc()
         return False
 
-# Yeni kampanya e-postası gönderme (tüm kullanıcılara)
-def send_campaign_email(campaign):
+# Mağaza sipariş bildirimi (ödeme alındığında departmana)
+def _shop_item_image_url(item):
+    """Sipariş kaleminin ürün görselinin mutlak URL'sini döndürür (yoksa None)."""
+    if not item.product_id:
+        return None
+    product = db.session.get(ShopProduct, item.product_id)
+    if product and product.image_filename:
+        return f"{app.config.get('BASE_URL', '').rstrip('/')}/static/uploads/{product.image_filename}"
+    return None
+
+def send_order_notification_email(order):
+    """Ödemesi alınan siparişin detaylarını ilgili departmanlara e-posta ile gönderir."""
     try:
-        # Admin olmayan tüm kullanıcılar
-        recipients = User.query.filter_by(is_admin=False).all()
-        if not recipients:
-            return 0
+        import smtplib
+        from email.mime.text import MIMEText
+        from email.mime.multipart import MIMEMultipart
+        from email.header import Header
+        import re
 
-        sent = 0
-        for u in recipients:
-            try:
-                msg = MailMessage(
-                    subject=f"REEV Coffee - Yeni Kampanya: {campaign.title}",
-                    recipients=[u.email],
-                    sender=app.config['MAIL_USERNAME']
-                )
-                msg.charset = 'utf-8'
-                msg.extra_headers = {'Content-Type': 'text/html; charset=utf-8'}
-                # Kısa açıklama
-                desc = campaign.description or ''
-                if len(desc) > 180:
-                    desc = desc[:180] + '...'
+        # Önce veritabanından al, yoksa .env'den al (virgülle ayrılmış birden fazla adres desteklenir)
+        admin_emails_raw = get_site_setting('shop_admin_email') or os.environ.get('SHOP_ADMIN_EMAIL', app.config['MAIL_USERNAME'])
+        admin_emails = [e.strip() for e in admin_emails_raw.split(',') if e.strip() and '@' in e]
+        if not admin_emails:
+            print("Sipariş bildirim e-postası: Geçerli alıcı yok")
+            return False
+        
+        # Sipariş detaylarını hazırla
+        items_html = ''
+        items_text = ''
+        for item in order.items:
+            image_url = _shop_item_image_url(item)
+            img_tag = f'<img src="{image_url}" width="48" style="vertical-align: middle; margin-right: 8px; border-radius: 6px;">' if image_url else ''
+            items_html += f'<tr><td style="padding: 8px; border-bottom: 1px solid #ddd;">{img_tag}{item.quantity} x {item.product_name}</td><td style="padding: 8px; border-bottom: 1px solid #ddd; text-align: right;">{float(item.unit_price) * item.quantity:.2f} TL</td></tr>'
+            items_text += f'{item.quantity} x {item.product_name} - {float(item.unit_price) * item.quantity:.2f} TL' + (f'\nGörsel: {image_url}' if image_url else '') + '\n'
+        
+        subject = f'Yeni Sipariş #{order.id} - {float(order.total_amount):.2f} TL'
+        
+        body_text = f'''Yeni bir sipariş alındı!
 
-                # Görsel URL'si (varsa)
-                base = app.config.get('BASE_URL', 'https://reevpoints.tr').rstrip('/')
-                image_block = ''
-                image_text = ''
-                if getattr(campaign, 'image_filename', None):
-                    image_url = f"{base}/static/uploads/{campaign.image_filename}"
-                    image_block = f'<div style="text-align:center;margin:12px 0 18px;"><img src="{image_url}" alt="{campaign.title}" style="max-width:100%;border-radius:8px;" /></div>'
-                    image_text = f"Görsel: {image_url}\n\n"
+Sipariş No: #{order.id}
+Tarih: {order.created_at.strftime('%d.%m.%Y %H:%M') if order.created_at else 'N/A'}
+Durum: {order.status_label}
 
-                # Body (plain text)
-                msg.body = (
-                    f"Merhaba {u.name},\n\n"
-                    f"Yeni kampanyamız yayında: {campaign.title}\n\n"
-                    f"{desc}\n\n"
-                    f"{image_text}"
-                    f"Detaylar için Kampanyalar sayfasını ziyaret edin: {base}/campaigns\n\n"
-                    f"Saygılarımızla,\nREEV Coffee"
-                )
-                # HTML
-                msg.html = f'''
-                <div style="font-family: Arial, sans-serif; max-width: 640px; margin:0 auto; background:#f8f9fa;">
-                  <div style="background: linear-gradient(135deg,#8B4513,#D2691E); color:#fff; padding:22px; text-align:center;">
-                    <h2 style="margin:0;">REEV COFFEE</h2>
-                    <h3 style="margin:6px 0 0;">Yeni Kampanya</h3>
-                  </div>
-                  <div style="padding:20px;">
-                    <p>Merhaba <strong>{u.name}</strong>,</p>
-                    <p><strong>{campaign.title}</strong> kampanyamız yayında!</p>
-                    <p style="color:#333; white-space:pre-wrap;">{desc}</p>
-                    {image_block}
-                    <div style="text-align:center;margin:14px 0;">
-                      <a href="{base}/campaigns" target="_blank" style="background:#8B4513;color:#fff;text-decoration:none;padding:10px 16px;border-radius:6px;display:inline-block;">Kampanyalara Git</a>
-                    </div>
-                    <hr>
-                    <p style="font-size: 0.9rem; color:#666;">Detaylar için uygulamadaki Kampanyalar sayfasını ziyaret edin.</p>
-                  </div>
+Müşteri Bilgileri:
+Ad Soyad: {order.recipient_name}
+Telefon: {order.phone}
+E-posta: {order.contact_email or order.user.email}
+{f"TC Kimlik No: {order.tc_kimlik_no}" if order.tc_kimlik_no else ""}
+Adres: {order.address}, {order.neighborhood + ' Mah. ' if order.neighborhood else ''}{order.district}/{order.city}
+{f"Not: {order.note}" if order.note else ""}
+
+Fatura Bilgileri:
+{"Fatura İstiyor" if order.wants_invoice else ""}
+{f"Firma: {order.invoice_company_name}" if order.wants_invoice and order.invoice_company_name else ""}
+{f"Vergi Dairesi: {order.invoice_tax_office}" if order.wants_invoice and order.invoice_tax_office else ""}
+{f"Vergi No: {order.invoice_tax_number}" if order.wants_invoice and order.invoice_tax_number else ""}
+{f"Vergi Kimlik No: {order.invoice_tax_id}" if order.wants_invoice and order.invoice_tax_id else ""}
+
+Sözleşme Onayları:
+Mesafeli Satış Sözleşmesi: {"✓ Kabul Edildi" if order.accepted_distance_sales else "✗ Kabul Edilmedi"}
+İptal ve İade Koşulları: {"✓ Kabul Edildi" if order.accepted_pre_info else "✗ Kabul Edilmedi"}
+Sözleşme Tarihi: {order.contract_accepted_at.strftime('%d.%m.%Y %H:%M') if order.contract_accepted_at else 'N/A'}
+
+Ürünler:
+{items_text}
+Toplam: {float(order.total_amount):.2f} TL
+
+PayTR Sipariş No: {order.merchant_oid}
+{"TEST SIPARIŞİ" if order.is_test else ""}
+
+Admin Panel: {app.config.get('BASE_URL', 'https://reevpoints.tr')}/admin/shop/orders
+'''
+        
+        html_content = f'''
+        <div style="font-family: Arial, sans-serif; max-width: 700px; margin: 0 auto;">
+            <div style="background: linear-gradient(135deg, #1F4B3F, #2E6654); color: white; padding: 30px; text-align: center;">
+                <h1>REEV COFFEE</h1>
+                <h2>Yeni Sipariş Bildirimi</h2>
+            </div>
+            <div style="padding: 30px; background: #f8f9fa;">
+                <div style="background: #fff; padding: 20px; border-radius: 10px; margin-bottom: 20px;">
+                    <h3 style="color: #1F4B3F; margin-top: 0;">Sipariş #{order.id}</h3>
+                    <p><strong>Tarih:</strong> {order.created_at.strftime('%d.%m.%Y %H:%M') if order.created_at else 'N/A'}</p>
+                    <p><strong>Durum:</strong> <span style="color: #2E7D4F; font-weight: bold;">{order.status_label}</span></p>
+                    {"<p style='color: #B3382C;'><strong>TEST SİPARİŞİ</strong></p>" if order.is_test else ""}
                 </div>
-                '''
-                mail.send(msg)
-                sent += 1
-            except Exception as inner:
-                print(f"Kampanya e-postası gönderilemedi ({u.email}): {inner}")
-                continue
-
-        print(f"✉️ Campaign email sent to {sent} users: {campaign.title}")
-        return sent
+                
+                <div style="background: #fff; padding: 20px; border-radius: 10px; margin-bottom: 20px;">
+                    <h4 style="color: #1F4B3F; margin-top: 0;">Müşteri Bilgileri</h4>
+                    <p><strong>Ad Soyad:</strong> {order.recipient_name}</p>
+                    <p><strong>Telefon:</strong> {order.phone}</p>
+                    <p><strong>E-posta:</strong> {order.contact_email or order.user.email}</p>
+                    {f"<p><strong>TC Kimlik No:</strong> {order.tc_kimlik_no}</p>" if order.tc_kimlik_no else ""}
+                    <p><strong>Adres:</strong> {order.address}, {order.neighborhood + ' Mah. ' if order.neighborhood else ''}{order.district}/{order.city}</p>
+                    {f"<p><strong>Not:</strong> {order.note}</p>" if order.note else ""}
+                </div>
+                
+                <div style="background: #fff; padding: 20px; border-radius: 10px; margin-bottom: 20px;">
+                    <h4 style="color: #1F4B3F; margin-top: 0;">Fatura Bilgileri</h4>
+                    <p><strong>Fatura İsteği:</strong> <span style="color: {'#2E7D4F' if order.wants_invoice else '#666'}; font-weight: bold;">{"✓ İstiyor" if order.wants_invoice else ""}</span></p>
+                    {f"<p><strong>Firma:</strong> {order.invoice_company_name}</p>" if order.wants_invoice and order.invoice_company_name else ""}
+                    {f"<p><strong>Vergi Dairesi:</strong> {order.invoice_tax_office}</p>" if order.wants_invoice and order.invoice_tax_office else ""}
+                    {f"<p><strong>Vergi No:</strong> {order.invoice_tax_number}</p>" if order.wants_invoice and order.invoice_tax_number else ""}
+                    {f"<p><strong>Vergi Kimlik No:</strong> {order.invoice_tax_id}</p>" if order.wants_invoice and order.invoice_tax_id else ""}
+                </div>
+                
+                <div style="background: #fff; padding: 20px; border-radius: 10px; margin-bottom: 20px;">
+                    <h4 style="color: #1F4B3F; margin-top: 0;">Sözleşme Onayları</h4>
+                    <p><strong>Mesafeli Satış Sözleşmesi:</strong> <span style="color: {'#2E7D4F' if order.accepted_distance_sales else '#B3382C'}; font-weight: bold;">{"✓ Kabul Edildi" if order.accepted_distance_sales else "✗ Kabul Edilmedi"}</span></p>
+                    <p><strong>İptal ve İade Koşulları:</strong> <span style="color: {'#2E7D4F' if order.accepted_pre_info else '#B3382C'}; font-weight: bold;">{"✓ Kabul Edildi" if order.accepted_pre_info else "✗ Kabul Edilmedi"}</span></p>
+                    <p><strong>Sözleşme Tarihi:</strong> {order.contract_accepted_at.strftime('%d.%m.%Y %H:%M') if order.contract_accepted_at else 'N/A'}</p>
+                </div>
+                
+                <div style="background: #fff; padding: 20px; border-radius: 10px; margin-bottom: 20px;">
+                    <h4 style="color: #1F4B3F; margin-top: 0;">Sipariş Detayları</h4>
+                    <table style="width: 100%; border-collapse: collapse;">
+                        <thead>
+                            <tr style="background: #f0f0f0;">
+                                <th style="padding: 10px; text-align: left;">Ürün</th>
+                                <th style="padding: 10px; text-align: right;">Tutar</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {items_html}
+                        </tbody>
+                        <tfoot>
+                            <tr style="font-weight: bold; background: #f0f0f0;">
+                                <td style="padding: 10px;">TOPLAM</td>
+                                <td style="padding: 10px; text-align: right;">{float(order.total_amount):.2f} TL</td>
+                            </tr>
+                        </tfoot>
+                    </table>
+                </div>
+                
+                <div style="text-align: center; margin-top: 30px;">
+                    <a href="{app.config.get('BASE_URL', 'https://reevpoints.tr')}/admin/shop/orders" 
+                       style="background: #1F4B3F; color: white; padding: 12px 30px; text-decoration: none; border-radius: 5px; display: inline-block;">
+                        Siparişi Yönet
+                    </a>
+                </div>
+                
+                <hr style="margin: 30px 0;">
+                <p style="color: #666; font-size: 0.9rem; text-align: center;">
+                    PayTR Sipariş No: {order.merchant_oid}<br>
+                    REEV COFFEE - Mağaza Sipariş Sistemi
+                </p>
+            </div>
+        </div>
+        '''
+        
+        # Create MIME parts
+        msg = MIMEMultipart('alternative')
+        msg['Subject'] = Header(subject, 'utf-8')
+        msg['From'] = app.config['MAIL_USERNAME']
+        msg['To'] = ', '.join(admin_emails)
+        
+        part1 = MIMEText(body_text, 'plain', 'utf-8')
+        part2 = MIMEText(html_content, 'html', 'utf-8')
+        
+        msg.attach(part1)
+        msg.attach(part2)
+        
+        # Send using SMTP
+        server = smtplib.SMTP(app.config['MAIL_SERVER'], app.config['MAIL_PORT'])
+        server.starttls()
+        server.login(app.config['MAIL_USERNAME'], app.config['MAIL_PASSWORD'])
+        
+        text = msg.as_bytes()
+        server.sendmail(app.config['MAIL_USERNAME'], admin_emails, text)
+        server.quit()
+        
+        print(f"Order notification email sent to {', '.join(admin_emails)} for order #{order.id}")
+        return True
+        
     except Exception as e:
-        print(f"Error in send_campaign_email: {e}")
-        return 0
+        print(f"Order notification email error: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
 
+# Müşteriye sipariş onay e-postası gönder
+def send_order_confirmation_email(order):
+    """Sipariş veren müşteriye sipariş onay e-postası gönderir."""
+    try:
+        import smtplib
+        from email.mime.text import MIMEText
+        from email.mime.multipart import MIMEMultipart
+        from email.header import Header
+
+        customer_email = order.contact_email or order.user.email
+        if not customer_email or '@' not in customer_email:
+            return False
+
+        # Sipariş detaylarını hazırla
+        items_html = ''
+        items_text = ''
+        for item in order.items:
+            image_url = _shop_item_image_url(item)
+            img_tag = f'<img src="{image_url}" width="48" style="vertical-align: middle; margin-right: 8px; border-radius: 6px;">' if image_url else ''
+            items_html += f'<tr><td style="padding: 8px; border-bottom: 1px solid #ddd;">{img_tag}{item.quantity} x {item.product_name}</td><td style="padding: 8px; border-bottom: 1px solid #ddd; text-align: right;">{float(item.unit_price) * item.quantity:.2f} TL</td></tr>'
+            items_text += f'{item.quantity} x {item.product_name} - {float(item.unit_price) * item.quantity:.2f} TL' + (f'\nGörsel: {image_url}' if image_url else '') + '\n'
+
+        subject = f'Siparişiniz Alındı - #{order.id}'
+        
+        body_text = f'''Merhaba {order.recipient_name},
+
+Siparişiniz başarıyla alındı ve ödemeniz onaylandı!
+
+Sipariş No: #{order.id}
+Tarih: {order.created_at.strftime('%d.%m.%Y %H:%M') if order.created_at else 'N/A'}
+Durum: {order.status_label}
+
+Teslimat Bilgileri:
+Ad Soyad: {order.recipient_name}
+Telefon: {order.phone}
+E-posta: {customer_email}
+{f"TC Kimlik No: {order.tc_kimlik_no}" if order.tc_kimlik_no else ""}
+Adres: {order.address}, {order.neighborhood + ' Mah. ' if order.neighborhood else ''}{order.district}/{order.city}
+{f"Not: {order.note}" if order.note else ""}
+
+Fatura Bilgileri:
+{"Fatura İstiyor" if order.wants_invoice else ""}
+{f"Firma: {order.invoice_company_name}" if order.wants_invoice and order.invoice_company_name else ""}
+{f"Vergi Dairesi: {order.invoice_tax_office}" if order.wants_invoice and order.invoice_tax_office else ""}
+{f"Vergi No: {order.invoice_tax_number}" if order.wants_invoice and order.invoice_tax_number else ""}
+{f"Vergi Kimlik No: {order.invoice_tax_id}" if order.wants_invoice and order.invoice_tax_id else ""}
+
+Sözleşme Onayları:
+Mesafeli Satış Sözleşmesi: {"✓ Kabul Edildi" if order.accepted_distance_sales else "✗ Kabul Edilmedi"}
+İptal ve İade Koşulları: {"✓ Kabul Edildi" if order.accepted_pre_info else "✗ Kabul Edilmedi"}
+Sözleşme Tarihi: {order.contract_accepted_at.strftime('%d.%m.%Y %H:%M') if order.contract_accepted_at else 'N/A'}
+
+Ürünler:
+{items_text}
+Toplam: {float(order.total_amount):.2f} TL
+
+Siparişiniz hazırlanıp kargoya verildiğinde size bildirim gönderilecektir.
+
+Teşekkür ederiz,
+REEV COFFEE Ekibi
+'''
+        
+        html_content = f'''
+        <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
+            <div style="background: linear-gradient(135deg, #1F4B3F, #2E6654); color: white; padding: 30px; text-align: center;">
+                <h1>REEV COFFEE</h1>
+                <h2>Siparişiniz Alındı</h2>
+            </div>
+            <div style="padding: 30px; background: #f8f9fa;">
+                <p>Merhaba <strong>{order.recipient_name}</strong>,</p>
+                <p>Siparişiniz başarıyla alındı ve ödemeniz onaylandı!</p>
+                
+                <div style="background: #fff; padding: 20px; border-radius: 10px; margin-bottom: 20px;">
+                    <h3 style="color: #1F4B3F; margin-top: 0;">Sipariş #{order.id}</h3>
+                    <p><strong>Tarih:</strong> {order.created_at.strftime('%d.%m.%Y %H:%M') if order.created_at else 'N/A'}</p>
+                    <p><strong>Durum:</strong> <span style="color: #2E7D4F; font-weight: bold;">{order.status_label}</span></p>
+                </div>
+                
+                <div style="background: #fff; padding: 20px; border-radius: 10px; margin-bottom: 20px;">
+                    <h4 style="color: #1F4B3F; margin-top: 0;">Teslimat Bilgileri</h4>
+                    <p><strong>Ad Soyad:</strong> {order.recipient_name}</p>
+                    <p><strong>Telefon:</strong> {order.phone}</p>
+                    <p><strong>E-posta:</strong> {customer_email}</p>
+                    {f"<p><strong>TC Kimlik No:</strong> {order.tc_kimlik_no}</p>" if order.tc_kimlik_no else ""}
+                    <p><strong>Adres:</strong> {order.address}, {order.neighborhood + ' Mah. ' if order.neighborhood else ''}{order.district}/{order.city}</p>
+                    {f"<p><strong>Not:</strong> {order.note}</p>" if order.note else ""}
+                </div>
+                
+                <div style="background: #fff; padding: 20px; border-radius: 10px; margin-bottom: 20px;">
+                    <h4 style="color: #1F4B3F; margin-top: 0;">Fatura Bilgileri</h4>
+                    <p><strong>Fatura İsteği:</strong> <span style="color: {'#2E7D4F' if order.wants_invoice else '#666'}; font-weight: bold;">{"✓ İstiyor" if order.wants_invoice else ""}</span></p>
+                    {f"<p><strong>Firma:</strong> {order.invoice_company_name}</p>" if order.wants_invoice and order.invoice_company_name else ""}
+                    {f"<p><strong>Vergi Dairesi:</strong> {order.invoice_tax_office}</p>" if order.wants_invoice and order.invoice_tax_office else ""}
+                    {f"<p><strong>Vergi No:</strong> {order.invoice_tax_number}</p>" if order.wants_invoice and order.invoice_tax_number else ""}
+                    {f"<p><strong>Vergi Kimlik No:</strong> {order.invoice_tax_id}</p>" if order.wants_invoice and order.invoice_tax_id else ""}
+                </div>
+                
+                <div style="background: #fff; padding: 20px; border-radius: 10px; margin-bottom: 20px;">
+                    <h4 style="color: #1F4B3F; margin-top: 0;">Sözleşme Onayları</h4>
+                    <p><strong>Mesafeli Satış Sözleşmesi:</strong> <span style="color: {'#2E7D4F' if order.accepted_distance_sales else '#B3382C'}; font-weight: bold;">{"✓ Kabul Edildi" if order.accepted_distance_sales else "✗ Kabul Edilmedi"}</span></p>
+                    <p><strong>İptal ve İade Koşulları:</strong> <span style="color: {'#2E7D4F' if order.accepted_pre_info else '#B3382C'}; font-weight: bold;">{"✓ Kabul Edildi" if order.accepted_pre_info else "✗ Kabul Edilmedi"}</span></p>
+                    <p><strong>Sözleşme Tarihi:</strong> {order.contract_accepted_at.strftime('%d.%m.%Y %H:%M') if order.contract_accepted_at else 'N/A'}</p>
+                </div>
+                
+                <div style="background: #fff; padding: 20px; border-radius: 10px; margin-bottom: 20px;">
+                    <h4 style="color: #1F4B3F; margin-top: 0;">Sipariş Detayları</h4>
+                    <table style="width: 100%; border-collapse: collapse;">
+                        <thead>
+                            <tr style="background: #f0f0f0;">
+                                <th style="padding: 10px; text-align: left;">Ürün</th>
+                                <th style="padding: 10px; text-align: right;">Tutar</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {items_html}
+                        </tbody>
+                        <tfoot>
+                            <tr style="font-weight: bold; background: #f0f0f0;">
+                                <td style="padding: 10px;">TOPLAM</td>
+                                <td style="padding: 10px; text-align: right;">{float(order.total_amount):.2f} TL</td>
+                            </tr>
+                        </tfoot>
+                    </table>
+                </div>
+                
+                <p style="color: #666; font-size: 0.9rem;">
+                    Siparişiniz hazırlanıp kargoya verildiğinde size bildirim gönderilecektir.
+                </p>
+                
+                <hr style="margin: 30px 0;">
+                <p style="color: #666; font-size: 0.9rem; text-align: center;">
+                    REEV COFFEE - Teşekkür ederiz!
+                </p>
+            </div>
+        </div>
+        '''
+        
+        # Create MIME parts
+        msg = MIMEMultipart('alternative')
+        msg['Subject'] = Header(subject, 'utf-8')
+        msg['From'] = app.config['MAIL_USERNAME']
+        msg['To'] = customer_email
+        
+        part1 = MIMEText(body_text, 'plain', 'utf-8')
+        part2 = MIMEText(html_content, 'html', 'utf-8')
+        
+        msg.attach(part1)
+        msg.attach(part2)
+        
+        # Send using SMTP
+        server = smtplib.SMTP(app.config['MAIL_SERVER'], app.config['MAIL_PORT'])
+        server.starttls()
+        server.login(app.config['MAIL_USERNAME'], app.config['MAIL_PASSWORD'])
+        
+        text = msg.as_bytes()
+        server.sendmail(app.config['MAIL_USERNAME'], [customer_email], text)
+        server.quit()
+        
+        print(f"Order confirmation email sent to {customer_email} for order #{order.id}")
+        return True
+        
+    except Exception as e:
+        print(f"Order confirmation email error: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+
+# Yeni kampanya e-postası gönderme (tüm kullanıcılara)
 # Ana Sayfa
 @app.context_processor
 def inject_user():
@@ -1050,7 +1622,7 @@ def login():
         if user and user.check_password(password):
             login_user(user)
             flash('Giriş başarılı!', 'success')
-            return redirect(url_for('dashboard'))
+            return redirect(url_for('admin') if user.is_admin else url_for('download_page'))
         else:
             flash('E-posta veya şifre hatalı!', 'error')
     
@@ -1071,17 +1643,20 @@ def verify_email():
     if request.method == 'POST':
         verification_code = request.form['verification_code']
         
-        if user.verification_code == verification_code:
+        ok, err = _check_verification_code(user, verification_code)
+        if ok:
             user.is_verified = True
             user.verification_code = None
+            user.verification_attempts = 0
+            user.verification_expires_at = None
             db.session.commit()
             session.pop('pending_user_id', None)
-            
+
             login_user(user)
             flash('E-posta doğrulandı! Hesabınız aktifleştirildi.', 'success')
-            return redirect(url_for('dashboard'))
+            return redirect(url_for('download_page'))
         else:
-            flash('Doğrulama kodu hatalı!', 'error')
+            flash(err, 'error')
     
     return render_template('verify_email.html', email=user.email)
 
@@ -1097,21 +1672,31 @@ def resend_verification():
         flash('Kullanıcı bulunamadı!', 'error')
         return redirect(url_for('register'))
     
+    # 1 dakikalık tekrar gönderim sınırı
+    if user.verification_expires_at and \
+            (user.verification_expires_at.replace(tzinfo=None) - get_turkey_time().replace(tzinfo=None)) > timedelta(minutes=14):
+        flash('Doğrulama kodu az önce gönderildi. Lütfen 1 dakika bekleyin.', 'error')
+        return redirect(url_for('verify_email'))
+
     user.generate_verification_code()
     db.session.commit()
-    
+
     if send_verification_email(user):
         flash('Doğrulama kodu tekrar gönderildi!', 'success')
     else:
         flash('E-posta gönderilirken hata oluştu!', 'error')
-    
+
     return redirect(url_for('verify_email'))
 
 # Çıkış
 @app.route('/logout')
 @login_required
 def logout():
+    # Şube girişi varsa koru — mobil/admin çıkışı şube session'ını silmesin
+    branch_id = session.get('branch_id')
     logout_user()
+    if branch_id is not None:
+        session['branch_id'] = branch_id
     flash('Başarıyla çıkış yaptınız!', 'info')
     return redirect(url_for('index'))
 
@@ -1283,8 +1868,9 @@ def campaigns():
         # Şube seçimi yapılmamışsa tüm kampanyalar
         active_campaigns = Campaign.query.filter_by(is_active=True).order_by(Campaign.created_at.desc()).all()
     
-    # Geçerli kampanyaları filtrele
-    valid_campaigns = [campaign for campaign in active_campaigns if campaign.is_valid()]
+    # Geçerli ve yaklaşan kampanyaları filtrele (süresi dolmuşlar hariç)
+    now = get_turkey_time().replace(tzinfo=None)
+    valid_campaigns = [campaign for campaign in active_campaigns if campaign.end_date >= now]
     
     # Her kampanya için ürün bilgilerini ekle
     campaigns_with_products = []
@@ -1349,7 +1935,15 @@ def campaigns():
 def generate_campaign_qr(campaign_id):
     try:
         campaign = Campaign.query.get_or_404(campaign_id)
-        
+
+        # Yaklaşan kampanya: henüz kullanılamaz
+        if campaign.is_upcoming():
+            return jsonify({
+                'success': False,
+                'upcoming': True,
+                'error': f"Bu kampanya {campaign.start_date.strftime('%d.%m.%Y %H:%M')} tarihinde geçerli olacaktır."
+            }), 400
+
         # Seçilen şube bilgisini al (opsiyonel - şube kontrolü için)
         data = request.get_json() if request.is_json else {}
         selected_branch_id = data.get('selected_branch_id')
@@ -1393,31 +1987,7 @@ def generate_campaign_qr(campaign_id):
             }), 400
         
         # Ürün bilgilerini hazırla
-        if campaign_product.product_id and campaign_product.product:
-            # Mevcut ürün
-            product_name = campaign_product.product.name
-            product_details = {
-                'type': 'existing_product',
-                'product_id': campaign_product.product.id,
-                'name': campaign_product.product.name,
-                'description': campaign_product.product.description,
-                'original_points': campaign_product.product.points_required,
-                'discount_type': campaign_product.discount_type,
-                'discount_value': campaign_product.discount,
-                'category': campaign_product.product.category if isinstance(campaign_product.product.category, str) else (campaign_product.product.category.name if campaign_product.product.category else 'Kategori Yok')
-            }
-        else:
-            # Manuel ürün
-            product_name = campaign_product.product_name
-            product_details = {
-                'type': 'manual_product',
-                'name': campaign_product.product_name,
-                'description': campaign_product.product_description,
-                'original_price': campaign_product.original_price,
-                'campaign_price': campaign_product.campaign_price,
-                'discount_type': campaign_product.discount_type,
-                'discount_value': campaign_product.discount_value
-            }
+        product_name, product_details = campaign_product_details(campaign_product)
         
         # Benzersiz QR kod oluştur
         import uuid
@@ -1445,8 +2015,7 @@ def generate_campaign_qr(campaign_id):
         customer_qr = CustomerQRCode(
             customer_id=current_user.id,
             code=qr_code,
-            points_earned=1,  # Kampanya QR'ı için varsayılan puan
-            campaign_id=campaign_id
+            points_earned=1  # Kampanya QR'ı için varsayılan puan
         )
         
         db.session.add(campaign_usage)
@@ -1523,10 +2092,37 @@ def use_campaign_qr():
         if not campaign.is_valid():
             return jsonify({'error': 'Kampanya artık geçerli değil'}), 400
         
+        # Minimum alışveriş tutarı koşulu: tutar girilmeden QR kullanılmış sayılmaz
+        receipt_no = (request.json.get('receipt_no') or '').strip() or None
+        if campaign.min_purchase_amount:
+            amount = request.json.get('amount')
+            if amount is None:
+                pending_customer = User.query.get(campaign_usage.customer_id)
+                return jsonify({
+                    'success': False,
+                    'requires_amount': True,
+                    'min_purchase_amount': campaign.min_purchase_amount,
+                    'campaign_title': campaign.title,
+                    'customer_name': pending_customer.name if pending_customer else 'Bilinmeyen Müşteri',
+                    'selected_product_name': campaign_usage.selected_product_name
+                })
+            try:
+                amount = float(amount)
+            except (TypeError, ValueError):
+                return jsonify({'error': 'Geçerli bir tutar girin'}), 400
+            if not receipt_no:
+                return jsonify({'error': 'Adisyon numarası gerekli'}), 400
+            if amount < campaign.min_purchase_amount:
+                return jsonify({
+                    'below_threshold': True,
+                    'error': f'Bu kampanya {campaign.min_purchase_amount:g} TL ve üzeri alışverişlerde geçerlidir.'
+                }), 400
+        
         # QR kodu kullanıldı olarak işaretle
         campaign_usage.is_used = True
         campaign_usage.used_at = get_turkey_time().replace(tzinfo=None)
         campaign_usage.used_by_branch_id = branch.id
+        campaign_usage.receipt_no = receipt_no
         
         db.session.commit()
         
@@ -1551,13 +2147,14 @@ def use_campaign_qr():
             if cp.product_id and cp.product:
                 product = cp.product
                 # İndirimli fiyatı hesapla
-                if cp.discount_type == 'percentage':
+                if cp.discount_type == 'free':
+                    discounted_price = 0
+                elif cp.discount_type == 'percentage':
                     discount_amount = (product.points_required * cp.discount) / 100
                     discounted_price = product.points_required - discount_amount
-                    discount_text = f"%{int(cp.discount)} indirim"
                 else:  # fixed
                     discounted_price = max(0, product.points_required - cp.discount)
-                    discount_text = f"{int(cp.discount)} puan indirim"
+                discount_text = campaign_discount_text(cp.discount_type, cp.discount)
                 
                 products_data.append({
                     'id': product.id,
@@ -1577,7 +2174,10 @@ def use_campaign_qr():
             elif cp.product_name:
                 # Manuel ürünler için indirim hesaplama
                 original_price = cp.original_price or 0
-                if cp.discount_type == 'percentage' and cp.discount_value:
+                if cp.discount_type == 'free':
+                    discounted_price = 0
+                    discount_text = campaign_discount_text('free', 0)
+                elif cp.discount_type == 'percentage' and cp.discount_value:
                     discount_amount = (original_price * cp.discount_value) / 100
                     discounted_price = original_price - discount_amount
                     discount_text = f"%{int(cp.discount_value)} indirim"
@@ -1612,6 +2212,12 @@ def use_campaign_qr():
             try:
                 selected_product_info = json.loads(campaign_usage.selected_product_details)
                 selected_product_info['selected_product_name'] = campaign_usage.selected_product_name
+                selected_product_info.setdefault('name', campaign_usage.selected_product_name)
+                selected_product_info['discount_text'] = campaign_discount_text(
+                    selected_product_info.get('discount_type'),
+                    selected_product_info.get('discount_value'),
+                    'puan' if selected_product_info.get('type') == 'existing_product' else 'TL'
+                )
             except:
                 selected_product_info = {
                     'name': campaign_usage.selected_product_name or 'Bilinmeyen Ürün',
@@ -1625,6 +2231,7 @@ def use_campaign_qr():
             'campaign_description': campaign.description,
             'customer_name': customer_name,
             'used_at': campaign_usage.used_at.strftime('%d.%m.%Y %H:%M'),
+            'min_purchase_amount': campaign.min_purchase_amount,
             'products': products_data,
             'selected_product': selected_product_info  # Seçilen ürün bilgisi
         })
@@ -1989,6 +2596,318 @@ def branch_panel():
     return render_template('branch_panel.html', branch=branch, scanned_qrs=scanned_qrs, 
                           pending_redemptions=pending_redemptions, confirmed_redemptions=confirmed_redemptions)
 
+# ReevPasta API Base URL
+REEV_PASTA_API_URL = os.environ.get('REEV_PASTA_API_URL', 'http://88.247.42.6:5050/api/v1/external')
+# ReevPasta API kök URL (external olmayan endpoint'ler için)
+REEV_PASTA_BASE_URL = REEV_PASTA_API_URL.replace('/external', '') if REEV_PASTA_API_URL.endswith('/external') else os.environ.get('REEV_PASTA_BASE_URL', 'http://88.247.42.6:5050/api/v1')
+
+# Pasta sipariş API anahtarı yönetimi için admin şifresi
+PASTA_API_ADMIN_PASSWORD = os.environ.get('PASTA_API_ADMIN_PASSWORD', 'Yemen//2023*')
+
+# Şube - ReevPasta API Anahtarı Kaydetme (Admin şifre doğrulamalı)
+@app.route('/branch/save_pasta_api_key', methods=['POST'])
+def branch_save_pasta_api_key():
+    if not is_branch_logged_in():
+        return jsonify({'success': False, 'error': 'Yetkisiz erişim'}), 403
+
+    branch = get_current_branch()
+    if not branch:
+        return jsonify({'success': False, 'error': 'Şube bulunamadı'}), 404
+
+    data = request.get_json()
+    if not data:
+        return jsonify({'success': False, 'error': 'Veri bulunamadı'}), 400
+
+    admin_password = data.get('admin_password', '').strip()
+    api_key = data.get('api_key', '').strip()
+
+    if not admin_password:
+        return jsonify({'success': False, 'error': 'Admin şifresi gerekli'}), 400
+    if not api_key:
+        return jsonify({'success': False, 'error': 'API anahtarı gerekli'}), 400
+
+    # Admin şifresini doğrula
+    if admin_password != PASTA_API_ADMIN_PASSWORD:
+        return jsonify({'success': False, 'error': 'Admin şifresi hatalı'}), 401
+
+    # API anahtarını kaydet
+    branch.reev_pasta_api_key = api_key
+    db.session.commit()
+
+    return jsonify({'success': True, 'message': 'ReevPasta API anahtarı başarıyla kaydedildi'})
+
+# Şube - ReevPasta API Anahtarını Silme (Admin şifre doğrulamalı)
+@app.route('/branch/delete_pasta_api_key', methods=['POST'])
+def branch_delete_pasta_api_key():
+    if not is_branch_logged_in():
+        return jsonify({'success': False, 'error': 'Yetkisiz erişim'}), 403
+
+    branch = get_current_branch()
+    if not branch:
+        return jsonify({'success': False, 'error': 'Şube bulunamadı'}), 404
+
+    data = request.get_json()
+    if not data:
+        return jsonify({'success': False, 'error': 'Veri bulunamadı'}), 400
+
+    admin_password = data.get('admin_password', '').strip()
+    if not admin_password:
+        return jsonify({'success': False, 'error': 'Admin şifresi gerekli'}), 400
+
+    # Admin şifresini doğrula
+    if admin_password != PASTA_API_ADMIN_PASSWORD:
+        return jsonify({'success': False, 'error': 'Admin şifresi hatalı'}), 401
+
+    branch.reev_pasta_api_key = None
+    db.session.commit()
+
+    return jsonify({'success': True, 'message': 'ReevPasta API anahtarı silindi'})
+
+# Şube - Pasta Sipariş Sayfası
+@app.route('/branch/pasta-siparis')
+def branch_pasta_siparis():
+    print(f"[DEBUG pasta-siparis] session: {dict(session)}", flush=True)
+    if not is_branch_logged_in():
+        flash('Lütfen şube girişi yapın!', 'error')
+        return redirect(url_for('branch_login'))
+
+    branch = get_current_branch()
+    if not branch:
+        flash('Şube bilgisi bulunamadı. Lütfen tekrar giriş yapın!', 'error')
+        session.pop('branch_id', None)
+        return redirect(url_for('branch_login'))
+
+    has_api_key = bool(branch.reev_pasta_api_key)
+    return render_template('pasta_siparis.html', branch=branch, has_api_key=has_api_key)
+
+# ReevPasta API Proxy - Pasta Listesi
+@app.route('/branch/pasta-api/pastalar')
+def branch_pasta_api_pastalar():
+    if not is_branch_logged_in():
+        return jsonify({'success': False, 'error': 'Yetkisiz erişim'}), 403
+    branch = get_current_branch()
+    if not branch or not branch.reev_pasta_api_key:
+        return jsonify({'success': False, 'error': 'API anahtarı tanımlı değil'}), 403
+
+    try:
+        resp = external_requests.get(
+            f'{REEV_PASTA_API_URL}/pastalar',
+            headers={'X-API-Key': branch.reev_pasta_api_key},
+            timeout=15
+        )
+        return jsonify(resp.json()), resp.status_code
+    except external_requests.exceptions.Timeout:
+        return jsonify({'error': 'ReevPasta API zaman aşımına uğradı'}), 504
+    except Exception as e:
+        return jsonify({'error': f'API hatası: {str(e)}'}), 502
+
+# ReevPasta API Proxy - Sipariş Oluştur
+@app.route('/branch/pasta-api/siparis-olustur', methods=['POST'])
+def branch_pasta_api_siparis_olustur():
+    if not is_branch_logged_in():
+        return jsonify({'success': False, 'error': 'Yetkisiz erişim'}), 403
+    branch = get_current_branch()
+    if not branch or not branch.reev_pasta_api_key:
+        return jsonify({'success': False, 'error': 'API anahtarı tanımlı değil'}), 403
+
+    data = request.get_json()
+    if not data:
+        return jsonify({'success': False, 'error': 'Veri bulunamadı'}), 400
+
+    try:
+        resp = external_requests.post(
+            f'{REEV_PASTA_API_URL}/siparis-olustur',
+            headers={
+                'X-API-Key': branch.reev_pasta_api_key,
+                'Content-Type': 'application/json'
+            },
+            json=data,
+            timeout=15
+        )
+        return jsonify(resp.json()), resp.status_code
+    except external_requests.exceptions.Timeout:
+        return jsonify({'success': False, 'error': 'ReevPasta API zaman aşımına uğradı'}), 504
+    except Exception as e:
+        return jsonify({'success': False, 'error': f'API hatası: {str(e)}'}), 502
+
+# ReevPasta API Proxy - Sipariş Listesi
+@app.route('/branch/pasta-api/siparisler')
+def branch_pasta_api_siparisler():
+    if not is_branch_logged_in():
+        return jsonify({'success': False, 'error': 'Yetkisiz erişim'}), 403
+    branch = get_current_branch()
+    if not branch or not branch.reev_pasta_api_key:
+        return jsonify({'success': False, 'error': 'API anahtarı tanımlı değil'}), 403
+
+    durum = request.args.get('durum', '')
+    try:
+        url = f'{REEV_PASTA_API_URL}/siparisler'
+        if durum:
+            url += f'?durum={durum}'
+        resp = external_requests.get(
+            url,
+            headers={'X-API-Key': branch.reev_pasta_api_key},
+            timeout=15
+        )
+        return jsonify(resp.json()), resp.status_code
+    except external_requests.exceptions.Timeout:
+        return jsonify({'error': 'ReevPasta API zaman aşımına uğradı'}), 504
+    except Exception as e:
+        return jsonify({'error': f'API hatası: {str(e)}'}), 502
+
+# ReevPasta API Proxy - Sipariş Detayı
+@app.route('/branch/pasta-api/siparis/<int:siparis_id>')
+def branch_pasta_api_siparis_detay(siparis_id):
+    if not is_branch_logged_in():
+        return jsonify({'success': False, 'error': 'Yetkisiz erişim'}), 403
+    branch = get_current_branch()
+    if not branch or not branch.reev_pasta_api_key:
+        return jsonify({'success': False, 'error': 'API anahtarı tanımlı değil'}), 403
+
+    try:
+        resp = external_requests.get(
+            f'{REEV_PASTA_API_URL}/siparis/{siparis_id}',
+            headers={'X-API-Key': branch.reev_pasta_api_key},
+            timeout=15
+        )
+        return jsonify(resp.json()), resp.status_code
+    except external_requests.exceptions.Timeout:
+        return jsonify({'error': 'ReevPasta API zaman aşımına uğradı'}), 504
+    except Exception as e:
+        return jsonify({'error': f'API hatası: {str(e)}'}), 502
+
+# ReevPasta API Proxy - Sevkiyat Durumu
+@app.route('/branch/pasta-api/sevkiyat-durum')
+def branch_pasta_api_sevkiyat_durum():
+    if not is_branch_logged_in():
+        return jsonify({'success': False, 'error': 'Yetkisiz erişim'}), 403
+    branch = get_current_branch()
+    if not branch or not branch.reev_pasta_api_key:
+        return jsonify({'success': False, 'error': 'API anahtarı tanımlı değil'}), 403
+
+    try:
+        resp = external_requests.get(
+            f'{REEV_PASTA_API_URL}/sevkiyat-durum',
+            headers={'X-API-Key': branch.reev_pasta_api_key},
+            timeout=15
+        )
+        return jsonify(resp.json()), resp.status_code
+    except external_requests.exceptions.Timeout:
+        return jsonify({'error': 'ReevPasta API zaman aşımına uğradı'}), 504
+    except Exception as e:
+        return jsonify({'error': f'API hatası: {str(e)}'}), 502
+
+# ReevPasta API Proxy - Onay Durumu
+@app.route('/branch/pasta-api/onay-durum/<path:token>')
+def branch_pasta_api_onay_durum(token):
+    if not is_branch_logged_in():
+        return jsonify({'success': False, 'error': 'Yetkisiz erişim'}), 403
+    branch = get_current_branch()
+    if not branch or not branch.reev_pasta_api_key:
+        return jsonify({'success': False, 'error': 'API anahtarı tanımlı değil'}), 403
+
+    # Token'ı temizle — URL formatından sadece token kısmını al
+    import re
+    clean_token = token.strip()
+    print(f"[DEBUG onay-durum] Ham token: {repr(token)}", flush=True)
+    # URL path ise son parçayı al
+    if '/' in clean_token:
+        clean_token = clean_token.split('/')[-1]
+    # Sadece alfanumerik + - _ karakterleri
+    clean_token = re.sub(r'[^A-Za-z0-9_-]', '', clean_token)
+    print(f"[DEBUG onay-durum] Temiz token: {repr(clean_token)}", flush=True)
+    print(f"[DEBUG onay-durum] ReevPasta URL: {REEV_PASTA_API_URL}/onay-durum/{clean_token}", flush=True)
+
+    if not clean_token or len(clean_token) < 5:
+        return jsonify({'error': 'Geçersiz token formatı'}), 400
+
+    try:
+        resp = external_requests.get(
+            f'{REEV_PASTA_API_URL}/onay-durum/{clean_token}',
+            headers={'X-API-Key': branch.reev_pasta_api_key},
+            timeout=15
+        )
+        print(f"[DEBUG onay-durum] ReevPasta status: {resp.status_code}, body: {resp.text[:500]}", flush=True)
+        return jsonify(resp.json()), resp.status_code
+    except external_requests.exceptions.Timeout:
+        return jsonify({'error': 'ReevPasta API zaman aşımına uğradı'}), 504
+    except Exception as e:
+        return jsonify({'error': f'API hatası: {str(e)}'}), 502
+
+# ReevPasta API Proxy - Teslim Onayı (Kalem + Final)
+@app.route('/branch/pasta-api/teslim-onay/<path:token>', methods=['POST'])
+def branch_pasta_api_teslim_onay(token):
+    print(f"[DEBUG teslim-onay] session: {dict(session)}", flush=True)
+    print(f"[DEBUG teslim-onay] request headers: {dict(request.headers)}", flush=True)
+    if not is_branch_logged_in():
+        return jsonify({'success': False, 'error': 'Yetkisiz erişim'}), 403
+    branch = get_current_branch()
+    if not branch or not branch.reev_pasta_api_key:
+        return jsonify({'success': False, 'error': 'API anahtarı tanımlı değil'}), 403
+
+    data = request.get_json()
+    if not data:
+        return jsonify({'success': False, 'error': 'Veri bulunamadı'}), 400
+
+    # Token'ı temizle
+    import re
+    clean_token = token.strip()
+    print(f"[DEBUG teslim-onay] Ham token: {repr(token)}", flush=True)
+    print(f"[DEBUG teslim-onay] Body: {data}", flush=True)
+    if '/' in clean_token:
+        clean_token = clean_token.split('/')[-1]
+    clean_token = re.sub(r'[^A-Za-z0-9_-]', '', clean_token)
+    print(f"[DEBUG teslim-onay] Temiz token: {repr(clean_token)}", flush=True)
+
+    if not clean_token or len(clean_token) < 5:
+        return jsonify({'success': False, 'error': 'Geçersiz token formatı'}), 400
+
+    try:
+        resp = external_requests.post(
+            f'{REEV_PASTA_API_URL}/teslim-onay/{clean_token}',
+            headers={
+                'X-API-Key': branch.reev_pasta_api_key,
+                'Content-Type': 'application/json'
+            },
+            json=data,
+            timeout=15
+        )
+        print(f"[DEBUG teslim-onay] ReevPasta status: {resp.status_code}, body: {resp.text[:500]}", flush=True)
+        return jsonify(resp.json()), resp.status_code
+    except external_requests.exceptions.Timeout:
+        return jsonify({'success': False, 'error': 'ReevPasta API zaman aşımına uğradı'}), 504
+    except Exception as e:
+        return jsonify({'success': False, 'error': f'API hatası: {str(e)}'}), 502
+
+# ReevPasta API Proxy - Manuel Teslim Batch Oluşturma (Opsiyonel)
+@app.route('/branch/pasta-api/teslim-batch-olustur', methods=['POST'])
+def branch_pasta_api_teslim_batch_olustur():
+    if not is_branch_logged_in():
+        return jsonify({'success': False, 'error': 'Yetkisiz erişim'}), 403
+    branch = get_current_branch()
+    if not branch or not branch.reev_pasta_api_key:
+        return jsonify({'success': False, 'error': 'API anahtarı tanımlı değil'}), 403
+
+    data = request.get_json()
+    if not data:
+        return jsonify({'success': False, 'error': 'Veri bulunamadı'}), 400
+
+    try:
+        resp = external_requests.post(
+            f'{REEV_PASTA_BASE_URL}/teslim-batch-olustur',
+            headers={
+                'X-API-Key': branch.reev_pasta_api_key,
+                'Content-Type': 'application/json'
+            },
+            json=data,
+            timeout=15
+        )
+        return jsonify(resp.json()), resp.status_code
+    except external_requests.exceptions.Timeout:
+        return jsonify({'success': False, 'error': 'ReevPasta API zaman aşımına uğradı'}), 504
+    except Exception as e:
+        return jsonify({'success': False, 'error': f'API hatası: {str(e)}'}), 502
+
 # Şube Müşteri QR Okutma
 @app.route('/scan_qr', methods=['POST'])
 def scan_qr():
@@ -2006,6 +2925,10 @@ def scan_qr():
         
         if not qr_code:
             return jsonify({'success': False, 'error': 'QR kod boş olamaz'})
+        
+        # Kampanya QR kodları puan vermez, kampanya akışına yönlendirilir
+        if CampaignUsage.query.filter_by(qr_code=qr_code).first():
+            return jsonify({'success': False, 'campaign_qr': True, 'error': 'Bu bir kampanya QR kodudur'})
         
         # QR kodunu kontrol et
         customer_qr = CustomerQR.query.filter_by(code=qr_code, is_used=False).first()
@@ -2037,19 +2960,165 @@ def scan_qr():
             notification_type="points",
             url="/dashboard"
         )
-        
+
+        # Çark kampanyası ancak havuzda gösterilecek (stoklu) ödül varsa sorulur
+        wheel_campaign = get_active_wheel_campaign()
+        if not wheel_campaign_available(wheel_campaign):
+            wheel_campaign = None
+
         return jsonify({
             'success': True,
+            'customer_id': customer.id,
+            'qr_id': customer_qr.id,
             'customer_name': customer.name,
             'customer_email': customer.email,
             'points_earned': 1,
             'total_points': customer.points,
+            'wheel_campaign': wheel_campaign,
             'message': f'{customer.name} adlı müşteriye 1 puan eklendi!'
         })
-        
+
     except Exception as e:
         db.session.rollback()
         return jsonify({'success': False, 'error': str(e)})
+
+@app.route('/branch/grant_wheel_spin', methods=['POST'])
+def branch_grant_wheel_spin():
+    """Şube paneli: tutar girişi sonrası kampanya çark hakkı verme"""
+    try:
+        if 'branch_id' not in session:
+            return jsonify({'success': False, 'error': 'Şube girişi gerekli'})
+
+        data = request.get_json() or {}
+        try:
+            amount = float(data.get('amount') or 0)
+        except (TypeError, ValueError):
+            return jsonify({'success': False, 'error': 'Geçerli bir tutar girin'})
+        receipt_no = (data.get('receipt_no') or '').strip()
+        if not receipt_no:
+            return jsonify({'success': False, 'error': 'Adisyon numarası gerekli'})
+
+        campaign = get_active_wheel_campaign()
+        if not campaign:
+            return jsonify({'success': False, 'error': 'Aktif çark kampanyası bulunmuyor'})
+        if not wheel_campaign_available(campaign):
+            return jsonify({'success': False, 'error': 'Çark kampanyası için gösterilecek ödül kalmadı'})
+
+        # Çark hakkı sadece bu şubede az önce okutulan QR için ve QR başına 1 kez verilir
+        scanned_qr = db.session.get(CustomerQR, data.get('qr_id')) if data.get('qr_id') else None
+        if (not scanned_qr or not scanned_qr.is_used or scanned_qr.used_by_branch_id != session['branch_id']
+                or not scanned_qr.used_at
+                or scanned_qr.used_at.replace(tzinfo=None) < get_turkey_time().replace(tzinfo=None) - timedelta(minutes=30)):
+            return jsonify({'success': False, 'error': 'Çark hakkı için önce müşterinin QR kodunu okutun'}), 400
+
+        qr_marker = f"(QR #{scanned_qr.id})"
+        if Transaction.query.filter(
+            Transaction.transaction_type == 'wheel_grant',
+            Transaction.user_id == scanned_qr.customer_id,
+            Transaction.description.like(f"%{qr_marker}")
+        ).first():
+            return jsonify({'success': False, 'already_granted': True, 'error': 'Bu QR okutması için çark hakkı zaten verildi'}), 400
+
+        customer = User.query.get(scanned_qr.customer_id)
+        if not customer:
+            return jsonify({'success': False, 'error': 'Müşteri bulunamadı'}), 404
+
+        if amount < campaign['threshold']:
+            return jsonify({
+                'success': False,
+                'below_threshold': True,
+                'threshold': campaign['threshold'],
+                'error': f"{campaign['threshold']} TL ve üzeri alışverişlerde çark hakkı kazanılır."
+            })
+
+        customer.wheel_grant_count = (customer.wheel_grant_count or 0) + 1
+
+        db.session.add(Transaction(
+            user_id=customer.id,
+            amount=amount,
+            points_earned=0,
+            transaction_type='wheel_grant',
+            description=f"{campaign['name']} kampanyası çark hakkı ({amount:g} TL alışveriş, Adisyon: {receipt_no}) {qr_marker}",
+            timestamp=get_turkey_time()
+        ))
+        db.session.commit()
+
+        send_push_notification(
+            user_id=customer.id,
+            title="🎡 Çark Hakkı Kazandınız!",
+            body=f"{campaign['name']} kampanyası: 1 çark çevirme hakkı kazandınız.",
+            notification_type="wheel",
+            url="/wheel"
+        )
+
+        return jsonify({
+            'success': True,
+            'customer_name': customer.name,
+            'campaign_name': campaign['name'],
+            'grant_count': customer.wheel_grant_count,
+            'message': f"{customer.name} adlı müşteriye 1 çark hakkı verildi!"
+        })
+
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+@app.route('/branch/wheel_gift_info', methods=['POST'])
+def branch_wheel_gift_info():
+    """Şube paneli: çark hediyesi QR'ını (REEV_WHEEL_...) okutup hediye bilgisini gösterme"""
+    try:
+        if 'branch_id' not in session:
+            return jsonify({'success': False, 'error': 'Şube girişi gerekli'})
+
+        data = request.get_json() or {}
+        qr_code = (data.get('qr_code') or '').strip()
+
+        # REEV_WHEEL_{onay_kodu}_{user_id}_{product_id}
+        parts = qr_code.split('_')
+        if len(parts) < 3 or parts[0] != 'REEV' or parts[1] != 'WHEEL':
+            return jsonify({'success': False, 'error': 'Geçersiz hediye QR kodu'}), 400
+
+        confirmation_code = parts[2]
+        redemption = ProductRedemption.query.filter_by(
+            confirmation_code=confirmation_code
+        ).first()
+
+        if redemption:
+            if redemption.is_confirmed:
+                return jsonify({'success': False, 'error': 'Bu hediye zaten teslim edilmiş'}), 400
+
+            product = Product.query.get(redemption.product_id)
+            customer = User.query.get(redemption.user_id)
+
+            return jsonify({
+                'success': True,
+                'confirmation_code': confirmation_code,
+                'customer_name': customer.name if customer else 'Bilinmiyor',
+                'product_name': product.name if product else 'Bilinmiyor',
+            })
+
+        # Ürün kaydı olmayan anlık teslim hediyesi: wheel_spin üzerinden bul
+        spin = WheelSpin.query.filter_by(gift_confirmation_code=confirmation_code).first()
+        qr_user_id = int(parts[3]) if len(parts) >= 4 and parts[3].isdigit() else None
+        if spin and qr_user_id is not None and spin.user_id == qr_user_id:
+            if spin.delivery_status == 'delivered':
+                return jsonify({'success': False, 'error': 'Bu hediye zaten teslim edilmiş'}), 400
+
+            customer = User.query.get(spin.user_id)
+            prize_name = spin.prize.name if spin.prize else 'Hediye'
+
+            return jsonify({
+                'success': True,
+                'confirmation_code': confirmation_code,
+                'customer_name': customer.name if customer else 'Bilinmiyor',
+                'product_name': prize_name,
+                'gift_spin_id': spin.id,
+            })
+
+        return jsonify({'success': False, 'error': 'Hediye bulunamadı'}), 404
+
+    except Exception as e:
+        return jsonify({'success': False, 'error': str(e)}), 500
 
 @app.route('/scan_qr_local', methods=['POST'])
 @login_required
@@ -2127,8 +3196,23 @@ def branch_confirm_product():
     
     # Onay kodunu bul
     redemption = ProductRedemption.query.filter_by(confirmation_code=confirmation_code, is_confirmed=False).first()
-    
+
     if not redemption:
+        # Ürün kaydı olmayan anlık teslim hediyesi: wheel_spin kaydını teslim edildi işaretle
+        spin = WheelSpin.query.filter_by(gift_confirmation_code=confirmation_code).first()
+        if spin and spin.delivery_status != 'delivered':
+            spin.delivery_status = 'delivered'
+            db.session.commit()
+
+            customer = User.query.get(spin.user_id)
+            prize_name = spin.prize.name if spin.prize else 'Hediye'
+            return jsonify({
+                'success': True,
+                'customer_name': customer.name if customer else 'Bilinmiyor',
+                'product_name': prize_name,
+                'points_used': 0,
+                'message': f'{prize_name} hediyesi başarıyla teslim edildi!'
+            })
         return jsonify({'error': 'Geçersiz veya zaten onaylanmış kod!'}), 400
     
     # Müşterinin puanını kontrol et
@@ -2416,6 +3500,105 @@ def get_login_logo():
             'is_default': True
         })
 
+# Login ekranı arka planı için izin verilen uzantılar (görsel + video)
+LOGIN_BG_EXTENSIONS = {'png', 'jpg', 'jpeg', 'gif', 'webp', 'mp4', 'webm', 'mov', 'm4v'}
+LOGIN_BG_VIDEO_EXTENSIONS = {'mp4', 'webm', 'mov', 'm4v'}
+
+def login_bg_allowed_file(filename):
+    return '.' in filename and filename.rsplit('.', 1)[1].lower() in LOGIN_BG_EXTENSIONS
+
+def login_bg_type(filename):
+    ext = filename.rsplit('.', 1)[1].lower() if '.' in filename else ''
+    return 'video' if ext in LOGIN_BG_VIDEO_EXTENSIONS else 'image'
+
+# Login ekranı arka planı yükleme (resim veya video)
+@app.route('/admin/upload_login_background', methods=['POST'])
+@login_required
+def upload_login_background():
+    if not current_user.is_admin:
+        return jsonify({'error': 'Yetkisiz erişim'}), 403
+
+    if 'login_background' not in request.files:
+        return jsonify({'error': 'Dosya seçilmedi'}), 400
+
+    file = request.files['login_background']
+    if file.filename == '':
+        return jsonify({'error': 'Dosya seçilmedi'}), 400
+
+    if file and login_bg_allowed_file(file.filename):
+        # Eski arka plan dosyasını sil
+        old_bg = SiteSetting.query.filter_by(key='login_background').first()
+        if old_bg and old_bg.value:
+            old_bg_path = os.path.join(app.config['UPLOAD_FOLDER'], old_bg.value)
+            if os.path.exists(old_bg_path):
+                os.remove(old_bg_path)
+
+        # Yeni dosyayı kaydet
+        filename = secure_filename(file.filename)
+        timestamp = str(int(datetime.now().timestamp()))
+        filename = f"login_bg_{timestamp}_{filename}"
+        file_path = os.path.join(app.config['UPLOAD_FOLDER'], filename)
+        file.save(file_path)
+
+        # Veritabanında güncelle
+        if old_bg:
+            old_bg.value = filename
+            old_bg.updated_at = get_turkey_time()
+        else:
+            bg_setting = SiteSetting(key='login_background', value=filename)
+            db.session.add(bg_setting)
+
+        db.session.commit()
+
+        return jsonify({
+            'success': True,
+            'message': 'Login arka planı başarıyla yüklendi!',
+            'type': login_bg_type(filename)
+        })
+
+    return jsonify({'error': 'Geçersiz dosya formatı. Desteklenen: PNG, JPG, GIF, WEBP, MP4, WEBM, MOV, M4V'}), 400
+
+# Login ekranı arka planını kaldırma (varsayılan videoya döner)
+@app.route('/admin/delete_login_background', methods=['POST'])
+@login_required
+def delete_login_background():
+    if not current_user.is_admin:
+        return jsonify({'error': 'Yetkisiz erişim'}), 403
+
+    bg_setting = SiteSetting.query.filter_by(key='login_background').first()
+    if bg_setting:
+        if bg_setting.value:
+            bg_path = os.path.join(app.config['UPLOAD_FOLDER'], bg_setting.value)
+            if os.path.exists(bg_path):
+                os.remove(bg_path)
+        db.session.delete(bg_setting)
+        db.session.commit()
+
+    return jsonify({'success': True, 'message': 'Login arka planı kaldırıldı'})
+
+# Login arka planı API - mobil uygulama için
+@app.route('/api/login-background', methods=['GET'])
+def get_login_background():
+    try:
+        bg_setting = SiteSetting.query.filter_by(key='login_background').first()
+
+        if bg_setting and bg_setting.value:
+            bg_url = url_for('static', filename=f'uploads/{bg_setting.value}', _external=True)
+            return jsonify({
+                'success': True,
+                'type': login_bg_type(bg_setting.value),
+                'url': bg_url
+            })
+        else:
+            return jsonify({
+                'success': True,
+                'type': None,
+                'url': None
+            })
+
+    except Exception as e:
+        return jsonify({'success': False, 'error': f'Hata: {str(e)}'}), 500
+
 # Kampanya aktif/pasif yapma
 @app.route('/admin/toggle_campaign/<int:campaign_id>', methods=['POST'])
 @login_required
@@ -2473,6 +3656,7 @@ def get_campaign(campaign_id):
         'end_date': campaign.end_date.strftime('%Y-%m-%dT%H:%M'),
         'is_active': campaign.is_active,
         'image_filename': campaign.image_filename,
+        'min_purchase_amount': campaign.min_purchase_amount,
         'branches': [branch.id for branch in campaign.branches]
     })
 
@@ -2502,6 +3686,8 @@ def update_campaign(campaign_id):
         campaign.description = description
         campaign.start_date = start_date_obj
         campaign.end_date = end_date_obj
+        if 'min_purchase_amount' in request.form:
+            campaign.min_purchase_amount = float(request.form['min_purchase_amount'] or 0) or None
         campaign.updated_at = get_turkey_time()
         
         # Yeni görsel yüklendiyse işle
@@ -3190,10 +4376,20 @@ def admin():
     current_splash = SiteSetting.query.filter_by(key='splash_image').first()
     current_app_icon = SiteSetting.query.filter_by(key='app_icon').first()
     current_login_logo = SiteSetting.query.filter_by(key='login_logo').first()
+    current_login_background = SiteSetting.query.filter_by(key='login_background').first()
     current_app_store_link = SiteSetting.query.filter_by(key='app_store_link').first()
     current_play_store_link = SiteSetting.query.filter_by(key='play_store_link').first()
-    
-    return render_template('admin.html', 
+
+    # Splash süresi (saniye cinsinden template'e gönder)
+    splash_duration_seconds = 2.5
+    splash_duration_setting = SiteSetting.query.filter_by(key='splash_duration').first()
+    if splash_duration_setting and splash_duration_setting.value:
+        try:
+            splash_duration_seconds = int(splash_duration_setting.value) / 1000.0
+        except (ValueError, TypeError):
+            pass
+
+    return render_template('admin.html',
         users=users, 
         users_page=users_page,
         users_total=users_total,
@@ -3205,13 +4401,41 @@ def admin():
         current_splash=current_splash,
         current_app_icon=current_app_icon,
         current_login_logo=current_login_logo,
+        current_login_background=current_login_background,
         current_app_store_link=current_app_store_link,
         current_play_store_link=current_play_store_link,
+        splash_duration_seconds=splash_duration_seconds,
         q=q,
         sort=sort,
         order=order,
         per_page=per_page
     )
+
+# Admin - Kullanıcı şifresini değiştirir
+@app.route('/admin/users/<int:user_id>/change_password', methods=['POST'])
+@login_required
+def admin_change_user_password(user_id):
+    if not current_user.is_admin:
+        return jsonify({'success': False, 'error': 'Yetkisiz erişim'}), 403
+
+    data = request.get_json(silent=True) or request.form
+    new_password = (data.get('new_password') or '').strip()
+    if len(new_password) < 6:
+        return jsonify({'success': False, 'error': 'Şifre en az 6 karakter olmalıdır.'}), 400
+
+    user = User.query.get(user_id)
+    if not user:
+        return jsonify({'success': False, 'error': 'Kullanıcı bulunamadı.'}), 404
+
+    try:
+        user.set_password(new_password)
+        # Güvenlik: şifre değişince mobil uygulamadaki eski oturum geçersiz kılınır
+        user.auth_token = None
+        db.session.commit()
+        return jsonify({'success': True, 'message': f'{user.name} adlı kullanıcının şifresi güncellendi.'})
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({'success': False, 'error': str(e)}), 500
 
 # Mağaza linkleri güncelleme endpoint'i
 @app.route('/admin/update_store_links', methods=['POST'])
@@ -4641,14 +5865,14 @@ def check_qr_usage():
         last_check_datetime = datetime.fromtimestamp(last_check / 1000) if last_check > 0 else datetime.min
         
         # Son kontrol zamanından sonra kullanılan QR kodları bul
-        recent_transactions = Transaction.query.filter(
-            Transaction.user_id == current_user.id,
-            Transaction.timestamp > last_check_datetime,
-            Transaction.transaction_type == 'purchase'
+        recent_used_qrs = CustomerQRCode.query.filter(
+            CustomerQRCode.customer_id == current_user.id,
+            CustomerQRCode.is_used == True,
+            CustomerQRCode.used_at > last_check_datetime
         ).all()
         
-        new_points = sum(t.points_earned for t in recent_transactions)
-        qr_used = len(recent_transactions) > 0
+        new_points = sum(q.points_earned or 0 for q in recent_used_qrs)
+        qr_used = len(recent_used_qrs) > 0
         
         return jsonify({
             'success': True,
@@ -4784,6 +6008,7 @@ def create_campaign():
         qr_enabled = request.form.get('qr_enabled') == 'true'
         max_usage_per_customer = int(request.form.get('max_usage_per_customer', 1))
         total_usage_limit = int(request.form.get('total_usage_limit', 100))
+        min_purchase_amount = float(request.form.get('min_purchase_amount') or 0) or None
         
         # Kampanya oluştur
         campaign = Campaign(
@@ -4796,6 +6021,7 @@ def create_campaign():
             qr_enabled=qr_enabled,
             max_usage_per_customer=max_usage_per_customer,
             total_usage_limit=total_usage_limit,
+            min_purchase_amount=min_purchase_amount,
             created_at=get_turkey_time()
         )
         
@@ -4819,13 +6045,14 @@ def create_campaign():
                     
                     # Ürünün var olduğunu kontrol et
                     product = db.session.get(Product, product_id)
-                    if product and discount and discount > 0:
+                    is_free = discount_type == 'free'
+                    if product and (is_free or (discount and discount > 0)):
                         campaign_product = CampaignProduct(
                             campaign_id=campaign.id,
                             product_id=product_id,
                             product_name=product.name,  # Ürün adını ekle
                             product_description=product.description,  # Ürün açıklamasını ekle
-                            discount=discount,
+                            discount=0 if is_free else discount,
                             discount_type=discount_type,
                             created_at=get_turkey_time()
                         )
@@ -4837,8 +6064,6 @@ def create_campaign():
         
         # Kampanya bildirimi gönder (push)
         send_campaign_notification(campaign)
-        # Kampanya e-postasını tüm kullanıcılara gönder
-        send_campaign_email(campaign)
         
         branch_count = len(selected_branches)
         product_count = len(json.loads(products_data)) if products_data else 0
@@ -5229,6 +6454,253 @@ def admin_send_message():
     customers = User.query.filter_by(is_admin=False).order_by(User.name).all()
     return render_template('admin_send_message.html', customers=customers)
 
+# Uygulama içi yönlendirilebilecek sayfalar (duyuru action_type='page')
+ANNOUNCEMENT_PAGES = {
+    '/campaigns': 'Kampanyalar',
+    '/wheel': 'Çark',
+    '/branches': 'Şubelerimiz',
+    '/redeem': 'Puan Kullan',
+    '/profile': 'Profil',
+    '/shop': 'Mağaza',
+}
+
+# Admin - Duyuru Yönetimi
+@app.route('/admin/announcements', methods=['GET', 'POST'])
+@login_required
+def admin_announcements():
+    """Admin duyuru (açılış bildirimi) yönetimi"""
+    if not current_user.is_admin:
+        flash('Bu sayfaya erişim yetkiniz yok!', 'error')
+        return redirect(url_for('dashboard'))
+
+    if request.method == 'POST':
+        try:
+            title = request.form.get('title', '').strip()
+            body = request.form.get('body', '').strip()
+            action_type = request.form.get('action_type', 'none')
+            action_value = request.form.get('action_value', '').strip()
+
+            if not title or not body:
+                flash('Başlık ve içerik gereklidir.', 'error')
+                return redirect(url_for('admin_announcements'))
+
+            if action_type == 'page':
+                if action_value not in ANNOUNCEMENT_PAGES:
+                    flash('Geçerli bir sayfa seçin.', 'error')
+                    return redirect(url_for('admin_announcements'))
+            elif action_type == 'url':
+                if not action_value.startswith(('http://', 'https://')):
+                    flash('Geçerli bir web adresi girin (https://...).', 'error')
+                    return redirect(url_for('admin_announcements'))
+            else:
+                action_type = 'none'
+                action_value = None
+
+            announcement = Announcement(
+                title=title,
+                body=body,
+                action_type=action_type,
+                action_value=action_value if action_type != 'none' else None,
+                is_active=bool(request.form.get('is_active'))
+            )
+
+            # Görsel yükleme
+            if 'image' in request.files:
+                file = request.files['image']
+                if file and file.filename != '' and allowed_file(file.filename):
+                    filename = secure_filename(file.filename)
+                    timestamp = str(int(datetime.now().timestamp()))
+                    filename = f"announcement_{timestamp}_{filename}"
+                    file_path = os.path.join(app.config['UPLOAD_FOLDER'], filename)
+                    file.save(file_path)
+                    announcement.image_filename = filename
+
+            db.session.add(announcement)
+            db.session.commit()
+
+            # Tüm mobil cihazlara push bildirimi gönder (arka planda)
+            if announcement.is_active:
+                try:
+                    broadcast_fcm_notification(
+                        title=announcement.title,
+                        body=announcement.body,
+                        data={
+                            'type': 'announcement',
+                            'announcement_id': str(announcement.id),
+                            'url': '/dashboard',
+                        }
+                    )
+                except Exception as push_err:
+                    print(f'Duyuru push bildirimi hatası: {push_err}', flush=True)
+
+            flash('Duyuru başarıyla oluşturuldu!', 'success')
+            return redirect(url_for('admin_announcements'))
+
+        except Exception as e:
+            db.session.rollback()
+            flash(f'Duyuru oluşturulurken hata: {str(e)}', 'error')
+            return redirect(url_for('admin_announcements'))
+
+    announcements = Announcement.query.order_by(Announcement.created_at.desc()).all()
+    return render_template(
+        'admin_announcements.html',
+        announcements=announcements,
+        announcement_pages=ANNOUNCEMENT_PAGES
+    )
+
+@app.route('/admin/announcements/<int:ann_id>/toggle', methods=['POST'])
+@login_required
+def admin_announcement_toggle(ann_id):
+    """Duyuruyu aktif/pasif yap"""
+    if not current_user.is_admin:
+        return jsonify({'success': False, 'error': 'Yetkisiz erişim'}), 403
+    try:
+        announcement = db.session.get(Announcement, ann_id)
+        if not announcement:
+            return jsonify({'success': False, 'error': 'Duyuru bulunamadı'}), 404
+        announcement.is_active = not announcement.is_active
+        db.session.commit()
+        return jsonify({'success': True, 'is_active': announcement.is_active})
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+@app.route('/admin/announcements/<int:ann_id>/delete', methods=['POST'])
+@login_required
+def admin_announcement_delete(ann_id):
+    """Duyuruyu sil"""
+    if not current_user.is_admin:
+        return jsonify({'success': False, 'error': 'Yetkisiz erişim'}), 403
+    try:
+        announcement = db.session.get(Announcement, ann_id)
+        if not announcement:
+            return jsonify({'success': False, 'error': 'Duyuru bulunamadı'}), 404
+        if announcement.image_filename:
+            image_path = os.path.join(app.config['UPLOAD_FOLDER'], announcement.image_filename)
+            if os.path.exists(image_path):
+                os.remove(image_path)
+        db.session.delete(announcement)
+        db.session.commit()
+        return jsonify({'success': True})
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+# Admin - Haber Yönetimi (ana sayfa "Bizden Haberler" bölümü)
+@app.route('/admin/news', methods=['GET', 'POST'])
+@login_required
+def admin_news():
+    """Admin haber yönetimi"""
+    if not current_user.is_admin:
+        flash('Bu sayfaya erişim yetkiniz yok!', 'error')
+        return redirect(url_for('dashboard'))
+
+    if request.method == 'POST':
+        try:
+            title = request.form.get('title', '').strip()
+            body = request.form.get('body', '').strip()
+            action_type = request.form.get('action_type', 'none')
+            action_value = request.form.get('action_value', '').strip()
+
+            if not body:
+                flash('Açıklama gereklidir.', 'error')
+                return redirect(url_for('admin_news'))
+
+            if action_type == 'page':
+                if action_value not in ANNOUNCEMENT_PAGES:
+                    flash('Geçerli bir sayfa seçin.', 'error')
+                    return redirect(url_for('admin_news'))
+            elif action_type == 'url':
+                if not action_value.startswith(('http://', 'https://')):
+                    flash('Geçerli bir web adresi girin (https://...).', 'error')
+                    return redirect(url_for('admin_news'))
+            else:
+                action_type = 'none'
+                action_value = None
+
+            news = News(
+                title=title or None,
+                body=body,
+                action_type=action_type,
+                action_value=action_value if action_type != 'none' else None,
+                is_active=bool(request.form.get('is_active'))
+            )
+
+            # Birden fazla görsel yükleme (name="images" multiple veya eski "image")
+            upload_files = request.files.getlist('images')
+            if not upload_files:
+                upload_files = request.files.getlist('image')
+            sort_order = 0
+            for file in upload_files:
+                if file and file.filename != '' and allowed_file(file.filename):
+                    filename = secure_filename(file.filename)
+                    timestamp = str(int(datetime.now().timestamp()))
+                    filename = f"news_{timestamp}_{sort_order}_{filename}"
+                    file_path = os.path.join(app.config['UPLOAD_FOLDER'], filename)
+                    file.save(file_path)
+                    db.session.add(NewsImage(
+                        news=news, image_filename=filename,
+                        sort_order=sort_order
+                    ))
+                    sort_order += 1
+                    if news.image_filename is None:
+                        news.image_filename = filename  # ilk görseli eski alana da yaz
+
+            db.session.add(news)
+            db.session.commit()
+            flash('Haber başarıyla oluşturuldu!', 'success')
+            return redirect(url_for('admin_news'))
+
+        except Exception as e:
+            db.session.rollback()
+            flash(f'Haber oluşturulurken hata: {str(e)}', 'error')
+            return redirect(url_for('admin_news'))
+
+    news_items = News.query.order_by(News.created_at.desc()).all()
+    return render_template(
+        'admin_news.html',
+        news_items=news_items,
+        announcement_pages=ANNOUNCEMENT_PAGES
+    )
+
+@app.route('/admin/news/<int:news_id>/toggle', methods=['POST'])
+@login_required
+def admin_news_toggle(news_id):
+    """Haberin aktif/pasif durumunu değiştir"""
+    if not current_user.is_admin:
+        return jsonify({'success': False, 'error': 'Yetkisiz erişim'}), 403
+    try:
+        item = db.session.get(News, news_id)
+        if not item:
+            return jsonify({'success': False, 'error': 'Haber bulunamadı'}), 404
+        item.is_active = not item.is_active
+        db.session.commit()
+        return jsonify({'success': True, 'is_active': item.is_active})
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+@app.route('/admin/news/<int:news_id>/delete', methods=['POST'])
+@login_required
+def admin_news_delete(news_id):
+    """Haberi sil"""
+    if not current_user.is_admin:
+        return jsonify({'success': False, 'error': 'Yetkisiz erişim'}), 403
+    try:
+        item = db.session.get(News, news_id)
+        if not item:
+            return jsonify({'success': False, 'error': 'Haber bulunamadı'}), 404
+        for filename in item.image_filenames():
+            image_path = os.path.join(app.config['UPLOAD_FOLDER'], filename)
+            if os.path.exists(image_path):
+                os.remove(image_path)
+        db.session.delete(item)
+        db.session.commit()
+        return jsonify({'success': True})
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({'success': False, 'error': str(e)}), 500
+
 # Survey API Endpoints
 
 # Get Active Surveys (Mobile API)
@@ -5382,6 +6854,18 @@ class PushSubscription(db.Model):
     # İlişki
     user = db.relationship('User', backref='push_subscriptions')
 
+# FCM (Firebase Cloud Messaging) cihaz token modeli - mobil uygulamalar için
+class DeviceToken(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=False)
+    token = db.Column(db.String(500), unique=True, nullable=False)
+    platform = db.Column(db.String(20), default='android')  # 'android' veya 'ios'
+    is_active = db.Column(db.Boolean, default=True)
+    created_at = db.Column(db.DateTime, default=get_turkey_time)
+    updated_at = db.Column(db.DateTime, default=get_turkey_time, onupdate=get_turkey_time)
+
+    user = db.relationship('User', backref='device_tokens')
+
 # VAPID Key API
 @app.route('/api/vapid-key')
 def get_vapid_key():
@@ -5462,6 +6946,170 @@ def send_test_notification():
     except Exception as e:
         return jsonify({'success': False, 'error': str(e)})
 
+# FCM (Firebase Cloud Messaging) HTTP v1 API yardımcıları
+_fcm_credentials = None
+_fcm_project_id = None
+_fcm_credentials_loaded = False
+
+def _get_fcm_credentials():
+    """FCM servis hesabı bilgilerini yükler. FCM_SERVICE_ACCOUNT_JSON env değişkeni
+    ya servis hesabı JSON dosyasının yolu ya da JSON içeriğinin kendisi olabilir."""
+    global _fcm_credentials, _fcm_project_id, _fcm_credentials_loaded
+    if _fcm_credentials_loaded:
+        return _fcm_credentials, _fcm_project_id
+    _fcm_credentials_loaded = True
+    raw = os.environ.get('FCM_SERVICE_ACCOUNT_JSON', '').strip()
+    if not raw:
+        return None, None
+    try:
+        if raw.startswith('{'):
+            info = json.loads(raw)
+        else:
+            with open(raw, 'r', encoding='utf-8') as f:
+                info = json.load(f)
+        from google.oauth2 import service_account
+        _fcm_credentials = service_account.Credentials.from_service_account_info(
+            info,
+            scopes=['https://www.googleapis.com/auth/firebase.messaging']
+        )
+        _fcm_project_id = info.get('project_id')
+        return _fcm_credentials, _fcm_project_id
+    except Exception as e:
+        print(f'FCM credentials yüklenemedi: {e}', flush=True)
+        return None, None
+
+def _fcm_send(token, title, body, data=None):
+    """Tek bir FCM token'ına bildirim gönderir.
+    Döndürür: (başarılı mı, token geçersiz mi)"""
+    credentials, project_id = _get_fcm_credentials()
+    if not credentials or not project_id:
+        return False, False
+    try:
+        import google.auth.transport.requests as google_requests
+        credentials.refresh(google_requests.Request())
+        payload = {
+            'message': {
+                'token': token,
+                'notification': {'title': title, 'body': body},
+                'data': {k: str(v) for k, v in (data or {}).items()},
+                'android': {'priority': 'HIGH'},
+                'apns': {'headers': {'apns-priority': '10'}},
+            }
+        }
+        resp = external_requests.post(
+            f'https://fcm.googleapis.com/v1/projects/{project_id}/messages:send',
+            headers={
+                'Authorization': f'Bearer {credentials.token}',
+                'Content-Type': 'application/json',
+            },
+            json=payload,
+            timeout=15,
+        )
+        if resp.status_code == 200:
+            return True, False
+        resp_text = resp.text
+        if 'UNREGISTERED' in resp_text or 'NOT_FOUND' in resp_text:
+            return False, True
+        print(f'FCM gönderim hatası ({resp.status_code}): {resp_text[:300]}', flush=True)
+        return False, False
+    except Exception as e:
+        print(f'FCM gönderim exception: {e}', flush=True)
+        return False, False
+
+def send_fcm_to_user(user_id, title, body, data=None):
+    """Kullanıcının tüm aktif FCM cihazlarına bildirim gönderir."""
+    try:
+        with app.app_context():
+            devices = DeviceToken.query.filter_by(user_id=user_id, is_active=True).all()
+            if not devices:
+                return 0
+            sent = 0
+            for device in devices:
+                ok, invalid = _fcm_send(device.token, title, body, data)
+                if ok:
+                    sent += 1
+                elif invalid:
+                    device.is_active = False
+            if sent or any(not d.is_active for d in devices):
+                db.session.commit()
+            return sent
+    except Exception as e:
+        print(f'send_fcm_to_user hatası: {e}', flush=True)
+        try:
+            with app.app_context():
+                db.session.rollback()
+        except Exception:
+            pass
+        return 0
+
+def broadcast_fcm_notification(title, body, data=None):
+    """Tüm aktif cihazlara FCM bildirimi gönderir (arka plan thread'inde çalışır)."""
+    import threading
+
+    def _worker():
+        try:
+            with app.app_context():
+                credentials, project_id = _get_fcm_credentials()
+                if not credentials or not project_id:
+                    print('FCM: FCM_SERVICE_ACCOUNT_JSON tanımlı değil, bildirim atlandı', flush=True)
+                    return
+                devices = DeviceToken.query.filter_by(is_active=True).all()
+                if not devices:
+                    print('FCM: kayıtlı cihaz tokeni yok', flush=True)
+                    return
+                sent = 0
+                for device in devices:
+                    ok, invalid = _fcm_send(device.token, title, body, data)
+                    if ok:
+                        sent += 1
+                    elif invalid:
+                        device.is_active = False
+                db.session.commit()
+                print(f'FCM broadcast: {sent}/{len(devices)} cihaza gönderildi', flush=True)
+        except Exception as e:
+            print(f'FCM broadcast hatası: {e}', flush=True)
+            try:
+                with app.app_context():
+                    db.session.rollback()
+            except Exception:
+                pass
+
+    threading.Thread(target=_worker, daemon=True).start()
+
+# FCM token kayıt endpoint'i (mobil uygulama)
+@app.route('/api/fcm-token', methods=['POST'])
+def api_fcm_token():
+    """Mobil uygulamanın FCM device token'ını kullanıcıya bağlar"""
+    try:
+        data = request.get_json(silent=True) or {}
+        user_id = data.get('user_id')
+        token = (data.get('token') or '').strip()
+        platform = (data.get('platform') or 'android').strip()[:20]
+
+        if not user_id or not token:
+            return jsonify({'success': False, 'error': 'user_id ve token gereklidir'}), 400
+
+        user = User.query.get(int(user_id))
+        if not user:
+            return jsonify({'success': False, 'error': 'Kullanıcı bulunamadı'}), 404
+
+        existing = DeviceToken.query.filter_by(token=token).first()
+        if existing:
+            existing.user_id = user.id
+            existing.platform = platform
+            existing.is_active = True
+        else:
+            db.session.add(DeviceToken(
+                user_id=user.id,
+                token=token,
+                platform=platform,
+            ))
+        db.session.commit()
+        return jsonify({'success': True})
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({'success': False, 'error': str(e)}), 500
+
 def send_push_notification(user_id, title, body, notification_type="general", url="/dashboard", data=None):
     """Push notification gönderme fonksiyonu"""
     try:
@@ -5470,9 +7118,13 @@ def send_push_notification(user_id, title, body, notification_type="general", ur
             user_id=user_id,
             is_active=True
         ).all()
-        
-        if not subscriptions:
-            print(f"User {user_id} has no active push subscriptions")
+
+        has_fcm_devices = DeviceToken.query.filter_by(
+            user_id=user_id, is_active=True
+        ).first() is not None
+
+        if not subscriptions and not has_fcm_devices:
+            print(f"User {user_id} has no active push subscriptions or devices")
             return False
         
         # Notification payload'ı hazırla
@@ -5491,52 +7143,65 @@ def send_push_notification(user_id, title, body, notification_type="general", ur
             }
         }
         
-        # VAPID anahtarları environment variable'dan al
+        # VAPID anahtarları environment variable'dan al (web push için)
         vapid_private_key = os.getenv('VAPID_PRIVATE_KEY')
         vapid_claims = {
             "sub": f"mailto:{os.getenv('VAPID_CLAIMS_EMAIL', 'admin@reevpoints.com')}"
         }
-        
-        if not vapid_private_key:
-            print("VAPID_PRIVATE_KEY environment variable not set")
-            return False
-        
-        # Her subscription için bildirim gönder
+
         sent_count = 0
-        for subscription in subscriptions:
-            try:
-                # Subscription bilgilerini parse et
-                subscription_info = json.loads(subscription.subscription_json)
-                
-                # Push notification gönder
-                webpush(
-                    subscription_info=subscription_info,
-                    data=json.dumps(notification_data),
-                    vapid_private_key=vapid_private_key,
-                    vapid_claims=vapid_claims
-                )
-                
-                print(f"📱 Push notification sent to user {user_id}: {title}")
-                sent_count += 1
-                
-            except WebPushException as e:
-                print(f"WebPush failed for subscription {subscription.id}: {e}")
-                # HTTP 410 (Gone) durumunda subscription'ı deaktif et
-                if e.response and e.response.status_code == 410:
+        if vapid_private_key and subscriptions:
+            for subscription in subscriptions:
+                try:
+                    # Subscription bilgilerini model alanlarından oluştur
+                    subscription_info = {
+                        'endpoint': subscription.endpoint,
+                        'keys': {
+                            'p256dh': subscription.p256dh_key,
+                            'auth': subscription.auth_key,
+                        }
+                    }
+
+                    # Push notification gönder
+                    webpush(
+                        subscription_info=subscription_info,
+                        data=json.dumps(notification_data),
+                        vapid_private_key=vapid_private_key,
+                        vapid_claims=vapid_claims
+                    )
+
+                    print(f"📱 Push notification sent to user {user_id}: {title}")
+                    sent_count += 1
+
+                except WebPushException as e:
+                    print(f"WebPush failed for subscription {subscription.id}: {e}")
+                    # HTTP 410 (Gone) durumunda subscription'ı deaktif et
+                    if e.response and e.response.status_code == 410:
+                        subscription.is_active = False
+                        print(f"Subscription {subscription.id} marked as inactive (410 Gone)")
+
+                except Exception as e:
+                    print(f"Failed to send push notification to subscription {subscription.id}: {e}")
+                    # Genel hata durumunda subscription'ı deaktif et
                     subscription.is_active = False
-                    print(f"Subscription {subscription.id} marked as inactive (410 Gone)")
-                    
-            except Exception as e:
-                print(f"Failed to send push notification to subscription {subscription.id}: {e}")
-                # Genel hata durumunda subscription'ı deaktif et
-                subscription.is_active = False
-        
-        if sent_count > 0:
-            db.session.commit()
+
+            if sent_count > 0:
+                db.session.commit()
+
+        # Mobil cihazlara FCM bildirimi gönder
+        fcm_data = {
+            'type': notification_type,
+            'url': url,
+            'timestamp': get_turkey_time().isoformat(),
+            **(data or {})
+        }
+        fcm_sent = send_fcm_to_user(user_id, title, body, fcm_data)
+        if fcm_sent > 0:
+            print(f"📱 FCM notification sent to {fcm_sent} device(s) of user {user_id}")
             return True
-        else:
-            return False
-            
+
+        return sent_count > 0
+
     except Exception as e:
         print(f"Error sending push notification: {e}")
         return False
@@ -5594,7 +7259,13 @@ def api_login():
         
         if user and user.check_password(password):
             if not user.is_verified:
-                return jsonify({'success': False, 'error': 'Account not verified'}), 401
+                return jsonify({
+                    'success': False,
+                    'error': 'Account not verified',
+                    'needs_verification': True,
+                    'user_id': user.id,
+                    'email': user.email
+                }), 401
                 
             # Generate and save auth token
             token = user.generate_auth_token()
@@ -5679,14 +7350,18 @@ def api_verify_email():
         user = User.query.get(user_id)
         if not user:
             return jsonify({'success': False, 'error': 'User not found'}), 404
-        
-        if user.verification_code == verification_code:
+
+        ok, err = _check_verification_code(user, verification_code)
+        if ok:
             user.is_verified = True
             user.verification_code = None
+            user.verification_attempts = 0
+            user.verification_expires_at = None
             db.session.commit()
-            
+
             # Generate token for auto-login
-            token = secrets.token_urlsafe(32)
+            token = user.generate_auth_token()
+            db.session.commit()
             
             return jsonify({
                 'success': True,
@@ -5702,8 +7377,8 @@ def api_verify_email():
                 }
             })
         else:
-            return jsonify({'success': False, 'error': 'Invalid verification code'}), 400
-            
+            return jsonify({'success': False, 'error': err or 'Invalid verification code'}), 400
+
     except Exception as e:
         return jsonify({'success': False, 'error': str(e)}), 500
 
@@ -5962,11 +7637,11 @@ def api_campaigns():
         now = get_turkey_time().replace(tzinfo=None)
         print(f"Current time: {now}")
         
+        # Aktif ve süresi dolmamış kampanyalar (başlamış + yaklaşan)
         campaigns = Campaign.query.filter(
             Campaign.is_active == True,
-            Campaign.start_date <= now,
             Campaign.end_date >= now
-        ).all()
+        ).order_by(Campaign.start_date).all()
         
         print(f"Found {len(campaigns)} active campaigns")
         
@@ -5977,20 +7652,20 @@ def api_campaigns():
             if campaign.image_filename:
                 image_url = url_for('static', filename=f'uploads/{campaign.image_filename}', _external=True)
             
-            # Kampanya ürünlerini al - geçici olarak basit yaklaşım
+            # Kampanya ürünlerini al
             products_data = []
-            try:
-                # Basit test ürünü ekle
+            for cp in campaign.products.filter_by(is_active=True).all():
+                is_existing = bool(cp.product_id and cp.product)
+                discount = (cp.discount if is_existing else cp.discount_value) or 0
                 products_data.append({
-                    'id': 1,
-                    'name': 'Test Ürün',
-                    'points': 10,
-                    'discount': 20,
-                    'description': 'Test açıklaması'
+                    'id': cp.id,  # CampaignProduct ID'si (generate-qr'a selected_product_id olarak gönderilir)
+                    'name': cp.product.name if is_existing else cp.product_name,
+                    'points': int(cp.product.points_required if is_existing else (cp.original_price or 0)),
+                    'discount': discount,
+                    'discount_type': cp.discount_type,
+                    'discount_text': campaign_discount_text(cp.discount_type, discount, 'puan' if is_existing else 'TL'),
+                    'description': (cp.product.description if is_existing else cp.product_description) or ''
                 })
-            except Exception as products_error:
-                print(f"Error processing campaign products for campaign {campaign.id}: {products_error}")
-                products_data = []
             
             campaigns_data.append({
                 'id': campaign.id,
@@ -6000,7 +7675,10 @@ def api_campaigns():
                 'image_url': image_url,
                 'start_date': campaign.start_date.isoformat() if campaign.start_date else None,
                 'end_date': campaign.end_date.isoformat() if campaign.end_date else None,
+                'upcoming': campaign.is_upcoming(),
                 'qr_enabled': campaign.qr_enabled,
+                'min_purchase_amount': campaign.min_purchase_amount,
+                'valid_branches': [branch.name for branch in campaign.branches],
                 'products': products_data
             })
         
@@ -6041,6 +7719,65 @@ def _get_user_from_bearer_token():
             pass
     return None
 
+# Çarkta istenebilecek teslimat bilgisi alanları
+WHEEL_INFO_FIELDS = ('name', 'phone', 'address', 'note')
+
+def wheel_prizes_in_stock(query):
+    """Stoku bitmemiş (veya sınırsız) çark ödüllerini döndürür"""
+    return query.filter(
+        db.or_(WheelPrize.stock.is_(None), WheelPrize.stock > 0)
+    )
+
+def wheel_campaign_available(campaign):
+    """Aktif çark kampanyası varsa ve havuzunda gösterilecek ödül varsa True"""
+    if not campaign:
+        return False
+    return wheel_prizes_in_stock(WheelPrize.query.filter_by(
+        is_active=True, campaign_key=campaign['key']
+    )).count() > 0
+
+def _parse_wheel_required_info(raw):
+    """İstenen bilgi alanlarını doğrular ve virgülle ayrılmış string döndürür"""
+    if not raw:
+        return None
+    if isinstance(raw, str):
+        fields = [f.strip() for f in raw.split(',') if f.strip()]
+    else:
+        fields = [str(f).strip() for f in raw if str(f).strip()]
+    fields = [f for f in fields if f in WHEEL_INFO_FIELDS]
+    return ','.join(fields) if fields else None
+
+# Çark kampanyaları (tutar eşiği → çark hakkı)
+WHEEL_CAMPAIGNS = {
+    'kahve_gunu': {'name': 'Dünya Kahve Günü', 'default_threshold': 500},
+    'yilbasi': {'name': 'Yılbaşı', 'default_threshold': 750},
+}
+
+def get_site_setting(key, default=None):
+    setting = SiteSetting.query.filter_by(key=key).first()
+    return setting.value if setting and setting.value else default
+
+def set_site_setting(key, value):
+    setting = SiteSetting.query.filter_by(key=key).first()
+    if not setting:
+        db.session.add(SiteSetting(key=key, value=str(value)))
+    else:
+        setting.value = str(value)
+    db.session.commit()
+
+def get_active_wheel_campaign():
+    """Aktif çark kampanyasını döndürür: {key, name, threshold} veya None"""
+    key = get_site_setting('wheel_active_campaign', '')
+    if key not in WHEEL_CAMPAIGNS:
+        return None
+    try:
+        threshold = int(get_site_setting(
+            f'wheel_threshold_{key}',
+            WHEEL_CAMPAIGNS[key]['default_threshold']))
+    except (TypeError, ValueError):
+        threshold = WHEEL_CAMPAIGNS[key]['default_threshold']
+    return {'key': key, 'name': WHEEL_CAMPAIGNS[key]['name'], 'threshold': threshold}
+
 @app.route('/api/wheel/status', methods=['GET'])
 def api_wheel_status():
     try:
@@ -6051,19 +7788,39 @@ def api_wheel_status():
         now = get_turkey_time().replace(tzinfo=None)
         week_start = get_week_start(now)
 
-        existing_spin = WheelSpin.query.filter_by(user_id=user.id, week_start=week_start).first()
+        campaign = get_active_wheel_campaign()
+        grant_count = user.wheel_grant_count or 0
+
+        # Kampanyada haftalık sınır yoktur: çark hakkı olan her an çevirebilir
+        if campaign:
+            existing_spin = None
+            last_spin = WheelSpin.query.filter_by(user_id=user.id).order_by(WheelSpin.spun_at.desc()).first()
+        else:
+            existing_spin = last_spin = WheelSpin.query.filter_by(user_id=user.id, week_start=week_start).first()
 
         next_reset = None
         if existing_spin:
             next_reset = (week_start + timedelta(days=7)).isoformat()
 
-        prizes = WheelPrize.query.filter_by(is_active=True).order_by(WheelPrize.id).all()
+        if campaign:
+            prizes = wheel_prizes_in_stock(WheelPrize.query.filter_by(
+                is_active=True, campaign_key=campaign['key']
+            ).order_by(WheelPrize.id)).all()
+        else:
+            prizes = wheel_prizes_in_stock(WheelPrize.query.filter_by(
+                is_active=True, campaign_key=None
+            ).order_by(WheelPrize.id)).all()
+
+        can_spin = existing_spin is None and (campaign is None or grant_count > 0)
 
         return jsonify({
             'success': True,
-            'can_spin': existing_spin is None,
+            'can_spin': can_spin,
+            'requires_grant': campaign is not None,
+            'grant_count': grant_count,
+            'campaign': campaign,
             'next_spin_at': next_reset,
-            'last_prize': existing_spin.prize.to_dict() if existing_spin and existing_spin.prize else None,
+            'last_prize': last_spin.prize.to_dict() if last_spin and last_spin.prize else None,
             'prizes': [p.to_dict() for p in prizes]
         })
     except Exception as e:
@@ -6079,7 +7836,19 @@ def api_wheel_spin():
         now = get_turkey_time().replace(tzinfo=None)
         week_start = get_week_start(now)
 
-        existing_spin = WheelSpin.query.filter_by(user_id=user.id, week_start=week_start).first()
+        campaign = get_active_wheel_campaign()
+        grant_count = user.wheel_grant_count or 0
+
+        if campaign and grant_count <= 0:
+            return jsonify({
+                'success': False,
+                'requires_grant': True,
+                'campaign': campaign,
+                'error': f"{campaign['name']} kampanyasında çark çevirmek için {campaign['threshold']} TL ve üzeri alışveriş yapmalısınız."
+            }), 400
+
+        # Haftalık sınır sadece kampanya yokken (ücretsiz haftalık çark) uygulanır
+        existing_spin = None if campaign else WheelSpin.query.filter_by(user_id=user.id, week_start=week_start).first()
         if existing_spin:
             next_reset = (week_start + timedelta(days=7)).isoformat()
             return jsonify({
@@ -6088,12 +7857,40 @@ def api_wheel_spin():
                 'next_spin_at': next_reset
             }), 400
 
-        prizes = WheelPrize.query.filter_by(is_active=True).all()
+        if campaign:
+            prizes = wheel_prizes_in_stock(WheelPrize.query.filter_by(
+                is_active=True, campaign_key=campaign['key']
+            ).order_by(WheelPrize.id)).all()
+        else:
+            prizes = wheel_prizes_in_stock(WheelPrize.query.filter_by(
+                is_active=True, campaign_key=None
+            ).order_by(WheelPrize.id)).all()
         if not prizes:
             return jsonify({'success': False, 'error': 'Şu anda çark için tanımlı ödül bulunmuyor'}), 400
 
         weights = [max(p.weight or 1, 1) for p in prizes]
         won_prize = random.choices(prizes, weights=weights, k=1)[0]
+
+        # Stok düşürme: eşzamanlı isteklerde stoğu aşmamak için atomik güncelleme
+        if won_prize.stock is not None:
+            updated = WheelPrize.query.filter(
+                WheelPrize.id == won_prize.id,
+                WheelPrize.stock > 0
+            ).update({'stock': WheelPrize.stock - 1}, synchronize_session=False)
+            db.session.flush()
+            if updated == 0:
+                # Bu ödülün stoğu az önce bitti; başka ödül seç
+                prizes = [p for p in prizes if p.id != won_prize.id]
+                if not prizes:
+                    db.session.rollback()
+                    return jsonify({'success': False, 'error': 'Çark ödüllerinin stoğu tükendi'}), 400
+                won_prize = random.choices(prizes, weights=[max(p.weight or 1, 1) for p in prizes], k=1)[0]
+                if won_prize.stock is not None:
+                    WheelPrize.query.filter(
+                        WheelPrize.id == won_prize.id,
+                        WheelPrize.stock > 0
+                    ).update({'stock': WheelPrize.stock - 1}, synchronize_session=False)
+                    db.session.flush()
 
         spin = WheelSpin(
             user_id=user.id,
@@ -6103,6 +7900,7 @@ def api_wheel_spin():
         )
 
         redemption_info = None
+        required_fields = won_prize.required_info_list()
 
         if won_prize.prize_type == 'points' and won_prize.points_amount:
             user.points += won_prize.points_amount
@@ -6150,19 +7948,72 @@ def api_wheel_spin():
                 'product_name': won_prize.product.name
             }
 
+        elif won_prize.prize_type == 'gift' and not required_fields:
+            # Adres bilgisi istenmeyen hediye: şubeden anlık teslim, QR kod üret
+            confirmation_code = ''.join(random.choices(string.digits, k=6))
+            qr_data = f"REEV_WHEEL_{confirmation_code}_{user.id}_{won_prize.id}"
+
+            qr = qrcode.QRCode(version=1, box_size=10, border=5)
+            qr.add_data(qr_data)
+            qr.make(fit=True)
+            qr_img = qr.make_image(fill_color="black", back_color="white")
+            buffer = BytesIO()
+            qr_img.save(buffer, format='PNG')
+            qr_base64 = base64.b64encode(buffer.getvalue()).decode()
+
+            spin.gift_confirmation_code = confirmation_code
+            spin.gift_qr_code = qr_data
+
+            redemption_info = {
+                'confirmation_code': confirmation_code,
+                'qr_code_data': qr_data,
+                'qr_code_image': f"data:image/png;base64,{qr_base64}",
+                'product_name': won_prize.name,
+                'gift': True
+            }
+
+        # Teslimat bilgisi gereken ödül mü?
+        if required_fields:
+            spin.delivery_status = 'pending_info'
+        else:
+            spin.delivery_status = 'not_required'
+
+        # Kampanya hakkı kullanıldıysa düşür
+        if campaign:
+            user.wheel_grant_count = grant_count - 1
+
         db.session.add(spin)
+        db.session.flush()  # spin.id için
         db.session.commit()
 
         return jsonify({
             'success': True,
             'prize': won_prize.to_dict(),
+            'spin_id': spin.id,
+            'needs_info': bool(required_fields),
+            'required_info': required_fields,
             'remaining_points': user.points,
+            'grant_count': user.wheel_grant_count or 0,
+            'can_spin': bool(campaign) and (user.wheel_grant_count or 0) > 0,
+            'campaign': campaign,
             'redemption': redemption_info,
-            'next_spin_at': (week_start + timedelta(days=7)).isoformat()
+            'next_spin_at': None if campaign else (week_start + timedelta(days=7)).isoformat()
         })
 
     except Exception as e:
         db.session.rollback()
+        from sqlalchemy.exc import IntegrityError
+        if isinstance(e, IntegrityError):
+            try:
+                ws = week_start
+                next_reset = (ws + timedelta(days=7)).isoformat()
+            except (NameError, TypeError):
+                next_reset = None
+            return jsonify({
+                'success': False,
+                'error': 'Bu hafta çarkı zaten çevirdiniz. Tekrar çevirmek için Pazartesi gününü bekleyin.',
+                'next_spin_at': next_reset
+            }), 400
         return jsonify({'success': False, 'error': str(e)}), 500
 
 @app.route('/api/wheel/history', methods=['GET'])
@@ -6187,6 +8038,10 @@ def api_wheel_history():
                 'qr_code_data': None,
                 'confirmation_code': None,
                 'is_confirmed': False,
+                'delivery_status': spin.delivery_status,
+                'delivery_info': json.loads(spin.delivery_info) if spin.delivery_info else None,
+                'required_info': spin.prize.required_info_list() if spin.prize else [],
+                'needs_info': spin.delivery_status == 'pending_info',
             }
 
             if spin.prize and spin.prize.prize_type == 'product' and spin.redemption:
@@ -6210,6 +8065,24 @@ def api_wheel_history():
                     except Exception:
                         item['qr_code_image'] = None
 
+            elif spin.gift_qr_code:
+                # Adresten teslim edilmeyen hediye: şube teslim QR'ı
+                item['product_name'] = spin.prize.name if spin.prize else 'Hediye'
+                item['qr_code_data'] = spin.gift_qr_code
+                item['confirmation_code'] = spin.gift_confirmation_code
+                item['is_confirmed'] = spin.delivery_status == 'delivered'
+                try:
+                    qr = qrcode.QRCode(version=1, box_size=8, border=4)
+                    qr.add_data(spin.gift_qr_code)
+                    qr.make(fit=True)
+                    qr_img = qr.make_image(fill_color="black", back_color="white")
+                    buffer = BytesIO()
+                    qr_img.save(buffer, format='PNG')
+                    qr_base64 = base64.b64encode(buffer.getvalue()).decode()
+                    item['qr_code_image'] = f"data:image/png;base64,{qr_base64}"
+                except Exception:
+                    item['qr_code_image'] = None
+
             history.append(item)
 
         return jsonify({
@@ -6218,6 +8091,43 @@ def api_wheel_history():
         })
 
     except Exception as e:
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+@app.route('/api/wheel/delivery-info', methods=['POST'])
+def api_wheel_delivery_info():
+    """Çark ödülü için teslimat bilgilerini kaydet (adres/iletişim)"""
+    try:
+        user = _get_user_from_bearer_token()
+        if not user:
+            return jsonify({'success': False, 'error': 'Geçersiz veya süresi dolmuş token'}), 401
+
+        data = request.get_json() or {}
+        spin_id = data.get('spin_id')
+        if not spin_id:
+            return jsonify({'success': False, 'error': 'Çevirme kaydı gerekli'}), 400
+
+        spin = WheelSpin.query.filter_by(id=spin_id, user_id=user.id).first()
+        if not spin:
+            return jsonify({'success': False, 'error': 'Kayıt bulunamadı'}), 404
+        if spin.delivery_status != 'pending_info':
+            return jsonify({'success': False, 'error': 'Bu ödül için bilgi beklenmiyor'}), 400
+
+        prize = spin.prize
+        required = prize.required_info_list() if prize else []
+        info = {}
+        for field in required:
+            value = (data.get(field) or '').strip() if isinstance(data.get(field), str) else ''
+            if field != 'note' and not value:
+                return jsonify({'success': False, 'error': f'{field} alanı zorunludur'}), 400
+            info[field] = value
+
+        spin.delivery_info = json.dumps(info, ensure_ascii=False)
+        spin.delivery_status = 'info_received'
+        db.session.commit()
+
+        return jsonify({'success': True, 'message': 'Teslimat bilgileriniz alındı. Hediyeniz en kısa sürede gönderilecek.'})
+    except Exception as e:
+        db.session.rollback()
         return jsonify({'success': False, 'error': str(e)}), 500
 
 @app.route('/api/resend-verification', methods=['POST'])
@@ -6234,11 +8144,16 @@ def api_resend_verification():
         user = User.query.get(user_id)
         if not user:
             return jsonify({'success': False, 'error': 'User not found'}), 404
-        
+
+        # 1 dakikalık tekrar gönderim sınırı
+        if user.verification_expires_at and \
+                (user.verification_expires_at.replace(tzinfo=None) - get_turkey_time().replace(tzinfo=None)) > timedelta(minutes=14):
+            return jsonify({'success': False, 'error': 'Lütfen 1 dakika bekleyip tekrar deneyin.'}), 429
+
         # Generate new verification code
         user.generate_verification_code()
         db.session.commit()
-        
+
         # Send verification email
         email_sent = send_verification_email(user)
         
@@ -6382,6 +8297,29 @@ def api_generate_qr():
         campaign_id = data.get('campaign_id')
         selected_product_id = data.get('selected_product_id')
         
+        # Hız sınırlama: 15 dakikada en fazla 3 QR kod oluşturulabilir
+        rate_limit_window_start = get_turkey_time() - timedelta(minutes=15)
+        recent_point_qrs = CustomerQRCode.query.filter(
+            CustomerQRCode.customer_id == user_id,
+            CustomerQRCode.created_at >= rate_limit_window_start,
+            ~CustomerQRCode.code.in_(
+                db.session.query(CampaignUsage.qr_code).filter(
+                    CampaignUsage.customer_id == user_id,
+                    CampaignUsage.qr_code.isnot(None)
+                )
+            )
+        )
+        if not campaign_id and recent_point_qrs.count() >= 3:
+            oldest_recent_qr = recent_point_qrs.order_by(CustomerQRCode.created_at.asc()).first()
+            retry_after = None
+            if oldest_recent_qr and oldest_recent_qr.created_at:
+                retry_after = (oldest_recent_qr.created_at + timedelta(minutes=15)).isoformat()
+            return jsonify({
+                'success': False,
+                'error': '15 dakika içinde en fazla 3 QR kod oluşturabilirsiniz. Lütfen daha sonra tekrar deneyin.',
+                'retry_after': retry_after
+            }), 429
+        
         # If no campaign_id provided, generate a simple user QR code
         if not campaign_id:
             user = User.query.get(user_id)
@@ -6389,7 +8327,7 @@ def api_generate_qr():
                 return jsonify({'success': False, 'error': 'User not found'}), 404
             
             # Generate simple QR code for user identification
-            qr_code = f"REEVUSER{user_id}{secrets.token_urlsafe(8).replace('_', '').replace('-', '')}"
+            qr_code = f"REEVUSER{''.join(secrets.choice(string.digits) for _ in range(15))}"
             
             # Set expiry time (5 minutes from now)
             expires_at = get_turkey_time() + timedelta(minutes=5)
@@ -6418,12 +8356,22 @@ def api_generate_qr():
             return jsonify({'success': False, 'error': 'User not found'}), 404
             
         campaign = Campaign.query.get(campaign_id)
-        if not campaign or not campaign.is_valid():
+        now = get_turkey_time().replace(tzinfo=None)
+        if not campaign or not campaign.is_active or campaign.end_date < now:
             return jsonify({'success': False, 'error': 'Campaign not found or inactive'}), 404
+        if campaign.start_date > now:
+            return jsonify({
+                'success': False,
+                'upcoming': True,
+                'starts_at': campaign.start_date.isoformat(),
+                'error': f"Bu kampanya {campaign.start_date.strftime('%d.%m.%Y %H:%M')} tarihinde geçerli olacaktır."
+            }), 400
         
         # Check if user can use this campaign
         if not campaign.can_be_used_by_customer(user_id):
-            return jsonify({'success': False, 'error': 'Campaign usage limit exceeded'}), 400
+            if campaign.get_customer_usage_count(user_id) >= campaign.max_usage_per_customer:
+                return jsonify({'success': False, 'error': f'Kampanya sadece {campaign.max_usage_per_customer} kere kullanılabilir'}), 400
+            return jsonify({'success': False, 'error': 'Kampanya kullanım limiti dolmuştur'}), 400
         
         # Generate unique QR code
         qr_code = f"REEV{campaign_id}{user_id}{secrets.token_urlsafe(8).replace('_', '').replace('-', '')}"
@@ -6434,16 +8382,14 @@ def api_generate_qr():
         # Get selected product details
         selected_product_details = None
         selected_product_name = None
-        if selected_product_id:
-            campaign_product = CampaignProduct.query.get(selected_product_id)
-            if campaign_product:
-                selected_product_name = campaign_product.product_name
-                selected_product_details = json.dumps({
-                    'product_id': campaign_product.id,
-                    'product_name': campaign_product.product_name,
-                    'discount_type': campaign_product.discount_type,
-                    'discount_value': campaign_product.discount_value
-                })
+        active_products = campaign.products.filter_by(is_active=True)
+        campaign_product = active_products.filter_by(id=selected_product_id).first() if selected_product_id else None
+        if not campaign_product and active_products.count() == 1:
+            campaign_product = active_products.first()
+        selected_product_id = campaign_product.id if campaign_product else None
+        if campaign_product:
+            selected_product_name, details = campaign_product_details(campaign_product)
+            selected_product_details = json.dumps(details, ensure_ascii=False)
         
         # Save QR code to CustomerQR table (sadece mevcut alanları kullan)
         customer_qr = CustomerQRCode(
@@ -6472,6 +8418,7 @@ def api_generate_qr():
         return jsonify({
             'success': True,
             'qr_data': qr_code,
+            'qr_code': qr_code,
             'expires_at': expires_at.isoformat(),
             'campaign_title': campaign.title,
             'message': 'Campaign QR code generated successfully'
@@ -6764,9 +8711,83 @@ def api_messages():
             'messages': messages,
             'total_count': len(messages)
         })
-        
+
     except Exception as e:
         print(f"Messages API error: {str(e)}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+# Duyuru API Endpoints (mobil uygulama açılış bildirimi)
+@app.route('/api/announcements', methods=['GET'])
+def api_announcements():
+    """Kullanıcının görmediği aktif duyuruları döndürür"""
+    try:
+        user_id = request.args.get('user_id')
+        if not user_id:
+            return jsonify({'success': False, 'error': 'User ID required'}), 400
+
+        user = User.query.get(user_id)
+        if not user:
+            return jsonify({'success': False, 'error': 'User not found'}), 404
+
+        viewed_ids = {v.announcement_id for v in AnnouncementView.query.filter_by(user_id=user.id).all()}
+        query = Announcement.query.filter(Announcement.is_active == True)
+        announcements = query.order_by(Announcement.created_at.desc()).all()
+
+        base_url = request.url_root
+        items = []
+        for a in announcements:
+            d = a.to_dict(base_url)
+            d['is_viewed'] = a.id in viewed_ids
+            items.append(d)
+        unread_count = sum(1 for d in items if not d['is_viewed'])
+
+        return jsonify({
+            'success': True,
+            'announcements': items,
+            'unread_count': unread_count
+        })
+
+    except Exception as e:
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+@app.route('/api/announcements/<int:ann_id>/view', methods=['POST'])
+def api_announcement_view(ann_id):
+    """Duyuruyu kullanıcı için görüntülendi olarak işaretle"""
+    try:
+        data = request.get_json() or {}
+        user_id = data.get('user_id') or request.args.get('user_id')
+        if not user_id:
+            return jsonify({'success': False, 'error': 'User ID required'}), 400
+
+        announcement = db.session.get(Announcement, ann_id)
+        if not announcement:
+            return jsonify({'success': False, 'error': 'Duyuru bulunamadı'}), 404
+
+        existing = AnnouncementView.query.filter_by(
+            announcement_id=ann_id, user_id=int(user_id)
+        ).first()
+        if not existing:
+            db.session.add(AnnouncementView(announcement_id=ann_id, user_id=int(user_id)))
+            db.session.commit()
+
+        return jsonify({'success': True})
+
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+@app.route('/api/news', methods=['GET'])
+def api_news():
+    """Ana sayfadaki 'Bizden Haberler' bölümü için aktif haberleri döndürür"""
+    try:
+        items = News.query.filter(News.is_active == True)\
+            .order_by(News.created_at.desc()).all()
+        base_url = request.url_root
+        return jsonify({
+            'success': True,
+            'news': [n.to_dict(base_url) for n in items]
+        })
+    except Exception as e:
         return jsonify({'success': False, 'error': str(e)}), 500
 
 @app.route('/api/request-password-reset', methods=['POST'])
@@ -6786,15 +8807,33 @@ def api_request_password_reset():
     
         # Generate reset code (6 digits)
         reset_code = ''.join([str(random.randint(0, 9)) for _ in range(6)])
-        
+
+        now_naive = get_turkey_time().replace(tzinfo=None)
+        # Saatte en fazla 5 sıfırlama talebi (e-posta bombardımanı ve brute-force koruması)
+        recent_count = PasswordResetRequest.query.filter(
+            PasswordResetRequest.email == email,
+            PasswordResetRequest.created_at >= now_naive - timedelta(hours=1)
+        ).count()
+        # Aynı adrese 60 saniyede birden fazla kod gönderilmesin
+        latest_req = PasswordResetRequest.query.filter_by(email=email)\
+            .order_by(PasswordResetRequest.created_at.desc()).first()
+        too_soon = latest_req and latest_req.created_at and \
+            (now_naive - latest_req.created_at.replace(tzinfo=None)) < timedelta(seconds=60)
+
+        if recent_count >= 5 or too_soon:
+            # Kullanıcı Enumeration'ı önlemek için başarılı gibi dön
+            return jsonify({'success': True, 'message': 'Password reset code sent to your email', 'email_sent': False})
+
         # Save or update password reset request
         reset_request = PasswordResetRequest.query.filter_by(email=email, is_used=False).first()
         expires_at = get_turkey_time() + timedelta(minutes=15)  # 15 dakika geçerlilik
-        
+
         if reset_request:
             reset_request.token = reset_code
             reset_request.created_at = get_turkey_time()
             reset_request.expires_at = expires_at
+            reset_request.attempts = 0
+            reset_request.is_used = False
         else:
             reset_request = PasswordResetRequest(
                 user_id=user.id,
@@ -6803,9 +8842,9 @@ def api_request_password_reset():
                 expires_at=expires_at
             )
             db.session.add(reset_request)
-        
+
         db.session.commit()
-        
+
         # Send password reset email
         reset_link = f"Reset Code: {reset_code}"  # For mobile app, we just need the code
         email_sent = send_password_reset_email(user, reset_link)
@@ -6833,19 +8872,23 @@ def api_reset_password():
         if not all([email, reset_code, new_password]):
             return jsonify({'success': False, 'error': 'Email, reset code and new password required'}), 400
         
-        # Find valid reset request
+        # Find the latest unused reset request for this email
         reset_request = PasswordResetRequest.query.filter_by(
             email=email,
-            token=reset_code,
             is_used=False
-        ).first()
-        
-        if not reset_request:
+        ).order_by(PasswordResetRequest.created_at.desc()).first()
+
+        code_ok = reset_request and not reset_request.is_expired() and \
+            reset_request.token == str(reset_code).strip()
+
+        if not code_ok:
+            # Yanlış kod denemelerini say; 5 hatalı denemede isteği geçersiz kıl
+            if reset_request and not reset_request.is_expired():
+                reset_request.attempts = (reset_request.attempts or 0) + 1
+                if reset_request.attempts >= 5:
+                    reset_request.is_used = True
+                db.session.commit()
             return jsonify({'success': False, 'error': 'Invalid or expired reset code'}), 400
-        
-        # Check if reset code is not expired
-        if reset_request.is_expired():
-            return jsonify({'success': False, 'error': 'Reset code has expired'}), 400
         
         # Get user and update password
         user = User.query.get(reset_request.user_id)
@@ -7336,25 +9379,65 @@ def api_transaction_history():
 @app.route('/api/splash-image', methods=['GET'])
 def api_splash_image():
     try:
+        # Splash süresi ayarı (milisaniye, varsayılan 2500)
+        duration_ms = 2500
+        duration_setting = SiteSetting.query.filter_by(key='splash_duration').first()
+        if duration_setting and duration_setting.value:
+            try:
+                duration_ms = max(500, min(int(duration_setting.value), 60000))
+            except (ValueError, TypeError):
+                pass
+
         # Splash resmini al
         splash_setting = SiteSetting.query.filter_by(key='splash_image').first()
-        
+
         if splash_setting and splash_setting.value:
             splash_url = url_for('static', filename=f'uploads/{splash_setting.value}', _external=True)
             return jsonify({
                 'success': True,
                 'splash_url': splash_url,
-                'has_splash': True
+                'has_splash': True,
+                'duration_ms': duration_ms
             })
         else:
             return jsonify({
                 'success': True,
                 'splash_url': None,
-                'has_splash': False
+                'has_splash': False,
+                'duration_ms': duration_ms
             })
-            
+
     except Exception as e:
         return jsonify({'success': False, 'error': f'Hata: {str(e)}'}), 500
+
+# Splash süresi güncelleme - Admin panel
+@app.route('/admin/splash_duration', methods=['POST'])
+@login_required
+def update_splash_duration():
+    if not current_user.is_admin:
+        return jsonify({'error': 'Yetkisiz erişim'}), 403
+
+    try:
+        seconds = float(request.form.get('duration', '2.5'))
+    except (ValueError, TypeError):
+        return jsonify({'error': 'Geçersiz süre değeri'}), 400
+
+    duration_ms = max(500, min(int(seconds * 1000), 60000))
+
+    setting = SiteSetting.query.filter_by(key='splash_duration').first()
+    if setting:
+        setting.value = str(duration_ms)
+        setting.updated_at = get_turkey_time()
+    else:
+        db.session.add(SiteSetting(key='splash_duration', value=str(duration_ms)))
+
+    db.session.commit()
+
+    return jsonify({
+        'success': True,
+        'message': 'Splash süresi güncellendi',
+        'duration_ms': duration_ms
+    })
 
 # Change Password API - Şifre değiştirme
 @app.route('/api/change-password', methods=['POST'])
@@ -7434,11 +9517,18 @@ def api_delete_account():
         ).delete(synchronize_session=False)
         PasswordResetRequest.query.filter_by(user_id=user_id).delete(synchronize_session=False)
         PushSubscription.query.filter_by(user_id=user_id).delete(synchronize_session=False)
+        DeviceToken.query.filter_by(user_id=user_id).delete(synchronize_session=False)
         ProductRating.query.filter_by(user_id=user_id).delete(synchronize_session=False)
         ProductRedemption.query.filter_by(user_id=user_id).delete(synchronize_session=False)
         CampaignUsage.query.filter_by(customer_id=user_id).delete(synchronize_session=False)
         CustomerQRCode.query.filter_by(customer_id=user_id).delete(synchronize_session=False)
         Transaction.query.filter_by(user_id=user_id).delete(synchronize_session=False)
+        AnnouncementView.query.filter_by(user_id=user_id).delete(synchronize_session=False)
+        
+        # ShopOrder'ları ORM üzerinden sil (ShopOrderItem'lar cascade ile silinir)
+        shop_orders = ShopOrder.query.filter_by(user_id=user_id).all()
+        for order in shop_orders:
+            db.session.delete(order)
 
         db.session.delete(user)
         db.session.commit()
@@ -7508,7 +9598,12 @@ def api_purchase_history():
                 'redemption_id': redemption.id,
                 'user_rating': rating.rating if rating else None,
                 'user_comment': rating.comment if rating else None,
-                'image_url': f"/static/product_images/{product.image_filename}" if product and product.image_filename else None
+                'image_url': (
+                    f"{request.host_url}static/uploads/{product.image_filename}"
+                    if product and product.image_filename
+                    and os.path.exists(os.path.join(app.config['UPLOAD_FOLDER'], product.image_filename))
+                    else None
+                )
             }
             purchases.append(purchase_data)
         
@@ -7520,6 +9615,50 @@ def api_purchase_history():
         
     except Exception as e:
         print(f"Purchase history API error: {str(e)}")
+        return jsonify({'success': False, 'error': f'Hata: {str(e)}'}), 500
+
+# Top Products API - En çok satan ürünler
+@app.route('/api/top-products', methods=['GET'])
+def api_top_products():
+    try:
+        from sqlalchemy import func
+        top = db.session.query(
+            Product,
+            func.count(ProductRedemption.id).label('sales_count')
+        ).join(
+            ProductRedemption, ProductRedemption.product_id == Product.id
+        ).filter(
+            ProductRedemption.is_confirmed == True,
+            Product.is_active == True
+        ).group_by(
+            Product.id
+        ).order_by(
+            func.count(ProductRedemption.id).desc()
+        ).limit(15).all()
+
+        products = []
+        for product, sales_count in top:
+            image_url = None
+            if product.image_filename:
+                image_path = os.path.join(app.config['UPLOAD_FOLDER'], product.image_filename)
+                if os.path.exists(image_path):
+                    image_url = f"{request.host_url}static/uploads/{product.image_filename}"
+
+            products.append({
+                'id': product.id,
+                'name': product.name,
+                'points': product.points_required,
+                'sales_count': sales_count,
+                'image_url': image_url,
+            })
+
+        return jsonify({
+            'success': True,
+            'products': products
+        })
+
+    except Exception as e:
+        print(f"Top products API error: {str(e)}")
         return jsonify({'success': False, 'error': f'Hata: {str(e)}'}), 500
 
 # Rate Product API - Ürün puanlama
@@ -8318,7 +10457,44 @@ def admin_wheel():
     prizes = WheelPrize.query.order_by(WheelPrize.id.desc()).all()
     products = Product.query.filter_by(is_active=True).order_by(Product.name).all()
     recent_spins = WheelSpin.query.order_by(WheelSpin.spun_at.desc()).limit(50).all()
-    return render_template('admin_wheel.html', prizes=prizes, products=products, recent_spins=recent_spins)
+    return render_template(
+        'admin_wheel.html',
+        prizes=prizes,
+        products=products,
+        recent_spins=recent_spins,
+        wheel_campaigns=WHEEL_CAMPAIGNS,
+        active_wheel_campaign=get_site_setting('wheel_active_campaign', ''),
+        wheel_thresholds={
+            key: get_site_setting(f'wheel_threshold_{key}', cfg['default_threshold'])
+            for key, cfg in WHEEL_CAMPAIGNS.items()
+        })
+
+@app.route('/admin/wheel/settings', methods=['POST'])
+@login_required
+def admin_wheel_settings():
+    """Aktif çark kampanyası ve eşik ayarları"""
+    if not current_user.is_admin:
+        return jsonify({'success': False, 'error': 'Yetkisiz erişim'}), 403
+
+    try:
+        active = request.form.get('active_campaign', '')
+        if active not in WHEEL_CAMPAIGNS:
+            active = ''
+        set_site_setting('wheel_active_campaign', active)
+
+        for key in WHEEL_CAMPAIGNS:
+            raw = request.form.get(f'threshold_{key}', '').strip()
+            if raw:
+                try:
+                    set_site_setting(f'wheel_threshold_{key}', int(raw))
+                except ValueError:
+                    pass
+
+        db.session.commit()
+        return jsonify({'success': True, 'message': 'Çark kampanya ayarları kaydedildi.'})
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({'success': False, 'error': str(e)}), 500
 
 @app.route('/admin/wheel/create_prize', methods=['POST'])
 @login_required
@@ -8349,8 +10525,20 @@ def create_wheel_prize():
             if not product_id:
                 return jsonify({'success': False, 'error': 'Ürün seçimi zorunludur!'})
             product_id = int(product_id)
+        elif prize_type == 'gift':
+            pass  # Serbest hediye: ürün bağlantısı yok, teslimat bilgisi istenebilir
         else:
             return jsonify({'success': False, 'error': 'Geçersiz ödül tipi!'})
+        stock_raw = (request.form.get('stock') or '').strip()
+        stock = int(stock_raw) if stock_raw else None
+        if stock is not None and stock < 0:
+            return jsonify({'success': False, 'error': 'Stok negatif olamaz!'})
+
+        required_info = _parse_wheel_required_info(request.form.get('required_info'))
+
+        campaign_key = request.form.get('campaign_key', '').strip() or None
+        if campaign_key not in WHEEL_CAMPAIGNS:
+            campaign_key = None
 
         prize = WheelPrize(
             name=name,
@@ -8359,7 +10547,10 @@ def create_wheel_prize():
             product_id=product_id,
             color=color,
             weight=weight,
-            is_active=is_active
+            is_active=is_active,
+            campaign_key=campaign_key,
+            stock=stock,
+            required_info=required_info
         )
         db.session.add(prize)
         db.session.commit()
@@ -8429,12 +10620,25 @@ def edit_wheel_prize(prize_id):
         prize.weight = int(data.get('weight', prize.weight))
         prize.is_active = data.get('is_active', prize.is_active)
 
+        if 'campaign_key' in data:
+            key = (data.get('campaign_key') or '').strip() or None
+            prize.campaign_key = key if key in WHEEL_CAMPAIGNS else None
+
+        if 'stock' in data:
+            stock_raw = data.get('stock')
+            prize.stock = int(stock_raw) if stock_raw not in (None, '') else None
+        if 'required_info' in data:
+            prize.required_info = _parse_wheel_required_info(data.get('required_info'))
+
         if prize.prize_type == 'points':
             prize.points_amount = int(data.get('points_amount', prize.points_amount or 0))
             prize.product_id = None
         elif prize.prize_type == 'product':
             prize.product_id = int(data.get('product_id')) if data.get('product_id') else prize.product_id
             prize.points_amount = None
+        elif prize.prize_type == 'gift':
+            prize.points_amount = None
+            prize.product_id = None
 
         db.session.commit()
 
@@ -8456,6 +10660,13 @@ def delete_wheel_prize(prize_id):
 
     try:
         prize = WheelPrize.query.get_or_404(prize_id)
+        # Bu ödüle bağlı çark çevirme kayıtları varsa silme
+        spin_count = WheelSpin.query.filter_by(prize_id=prize_id).count()
+        if spin_count > 0:
+            return jsonify({
+                'success': False,
+                'error': f'Bu ödül {spin_count} kez kullanılmış. Silinemez, pasife alabilirsiniz.'
+            }), 400
         db.session.delete(prize)
         db.session.commit()
 
@@ -8466,6 +10677,815 @@ def delete_wheel_prize(prize_id):
     except Exception as e:
         db.session.rollback()
         return jsonify({'success': False, 'error': str(e)}), 500
+
+@app.route('/admin/wheel/prize/<int:prize_id>/stock', methods=['POST'])
+@login_required
+def update_wheel_prize_stock(prize_id):
+    """Çark ödülü stoğunu güncelle (boş = sınırsız)"""
+    if not current_user.is_admin:
+        return jsonify({'success': False, 'error': 'Yetkisiz erişim'}), 403
+
+    try:
+        prize = WheelPrize.query.get_or_404(prize_id)
+        data = request.get_json() or {}
+        stock_raw = data.get('stock')
+        prize.stock = int(stock_raw) if stock_raw not in (None, '') else None
+        db.session.commit()
+        return jsonify({'success': True, 'message': 'Stok güncellendi.', 'stock': prize.stock})
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+@app.route('/admin/wheel/deliveries', methods=['GET'])
+@login_required
+def admin_wheel_deliveries():
+    """Bilgi bekleyen / teslim edilecek çark hediyeleri listesi"""
+    if not current_user.is_admin:
+        return jsonify({'success': False, 'error': 'Yetkisiz erişim'}), 403
+
+    try:
+        spins = WheelSpin.query.filter(
+            WheelSpin.delivery_status.in_(['pending_info', 'info_received'])
+        ).order_by(WheelSpin.spun_at.desc()).all()
+
+        items = []
+        for spin in spins:
+            info = json.loads(spin.delivery_info) if spin.delivery_info else {}
+            items.append({
+                'spin_id': spin.id,
+                'user_name': spin.user.name if spin.user else '-',
+                'user_email': spin.user.email if spin.user else '-',
+                'user_phone': spin.user.phone if spin.user else '-',
+                'prize_name': spin.prize.name if spin.prize else '-',
+                'prize_type': spin.prize.prize_type if spin.prize else None,
+                'delivery_status': spin.delivery_status,
+                'required_info': spin.prize.required_info_list() if spin.prize else [],
+                'delivery_info': info,
+                'spun_at': spin.spun_at.strftime('%d.%m.%Y %H:%M') if spin.spun_at else None
+            })
+        return jsonify({'success': True, 'deliveries': items})
+    except Exception as e:
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+@app.route('/admin/wheel/deliveries/export', methods=['GET'])
+@login_required
+def admin_wheel_deliveries_export():
+    """Hediye teslimatlarını Excel'e aktar"""
+    if not current_user.is_admin:
+        return jsonify({'success': False, 'error': 'Yetkisiz erişim'}), 403
+
+    try:
+        import io
+        from openpyxl import Workbook
+        from openpyxl.styles import Font, PatternFill, Alignment
+
+        spins = WheelSpin.query.filter(
+            WheelSpin.delivery_status.in_(['pending_info', 'info_received', 'shipped'])
+        ).order_by(WheelSpin.spun_at.desc()).all()
+
+        wb = Workbook()
+        ws = wb.active
+        ws.title = 'Hediye Teslimatları'
+
+        headers = ['Spin ID', 'Müşteri', 'E-posta', 'Kayıtlı Telefon', 'Hediye',
+                   'Ödül Tipi', 'Adisyon No', 'Şube', 'Teslimat Ad Soyad', 'Teslimat Telefon',
+                   'Adres', 'Not', 'Durum', 'Tarih']
+        for col, header in enumerate(headers, 1):
+            cell = ws.cell(row=1, column=col, value=header)
+            cell.font = Font(bold=True, color='FFFFFF')
+            cell.fill = PatternFill(start_color='28a745', end_color='28a745', fill_type='solid')
+            cell.alignment = Alignment(horizontal='center')
+
+        status_labels = {
+            'pending_info': 'Bilgi Bekleniyor',
+            'info_received': 'Bilgi Alındı',
+            'shipped': 'Gönderildi'
+        }
+
+        # Kampanya çevirme haklarının adisyon eşleştirmesi:
+        # Ödülü kampanya havuzundan (campaign_key dolu) kazanılan her çevirme 1 hak tüketir.
+        # Kullanıcı bazında her çevirme, kendinden önce verilmiş en son kullanılmamış
+        # hakkı tüketmiş sayılır (yeniden eskiye doğru eşleştirme).
+        adisyon_by_spin = {}
+        user_ids = list({s.user_id for s in spins})
+        if user_ids:
+            grant_txs = (Transaction.query
+                .filter(Transaction.transaction_type == 'wheel_grant',
+                        Transaction.user_id.in_(user_ids))
+                .order_by(Transaction.user_id, Transaction.timestamp.desc(), Transaction.id.desc())
+                .all())
+
+            # Hak açıklamasındaki (QR #id) işaretinden okutulan QR'ı bul, şubesini çöz
+            qr_ids = set()
+            for t in grant_txs:
+                m_qr = re.search(r'\(QR #(\d+)\)', t.description or '')
+                if m_qr:
+                    qr_ids.add(int(m_qr.group(1)))
+            branch_by_qr = {}
+            if qr_ids:
+                qrs = CustomerQR.query.filter(CustomerQR.id.in_(qr_ids)).all()
+                branch_ids = {qr.used_by_branch_id for qr in qrs if qr.used_by_branch_id}
+                branch_names = {b.id: b.name for b in Branch.query.filter(Branch.id.in_(branch_ids)).all()} if branch_ids else {}
+                for qr in qrs:
+                    branch_by_qr[qr.id] = branch_names.get(qr.used_by_branch_id, '-')
+
+            grants_by_user = {}
+            for t in grant_txs:
+                desc = t.description or ''
+                m = re.search(r'Adisyon:\s*(.*?)\)', desc)
+                m_qr = re.search(r'\(QR #(\d+)\)', desc)
+                branch_name = branch_by_qr.get(int(m_qr.group(1)), '-') if m_qr else '-'
+                grants_by_user.setdefault(t.user_id, []).append((
+                    t.timestamp.replace(tzinfo=None) if t.timestamp else None,
+                    m.group(1).strip() if m else '-',
+                    branch_name))
+
+            campaign_spins = (WheelSpin.query
+                .join(WheelPrize, WheelSpin.prize_id == WheelPrize.id)
+                .filter(WheelSpin.user_id.in_(user_ids),
+                        WheelPrize.campaign_key.isnot(None))
+                .order_by(WheelSpin.user_id, WheelSpin.spun_at.desc(), WheelSpin.id.desc())
+                .all())
+            spins_by_user = {}
+            for sp in campaign_spins:
+                spins_by_user.setdefault(sp.user_id, []).append(sp)
+
+            for uid, user_spins in spins_by_user.items():
+                grants = grants_by_user.get(uid, [])
+                gi = 0
+                for sp in user_spins:
+                    sp_time = sp.spun_at.replace(tzinfo=None) if sp.spun_at else None
+                    # Çevirmeden sonra verilmiş haklar bu çevirme tarafından tüketilemez
+                    while gi < len(grants) and grants[gi][0] and sp_time and grants[gi][0] > sp_time:
+                        gi += 1
+                    if gi < len(grants):
+                        adisyon_by_spin[sp.id] = (grants[gi][1], grants[gi][2])
+                        gi += 1
+
+        for row, spin in enumerate(spins, 2):
+            info = json.loads(spin.delivery_info) if spin.delivery_info else {}
+            ws.cell(row=row, column=1, value=spin.id)
+            ws.cell(row=row, column=2, value=spin.user.name if spin.user else '-')
+            ws.cell(row=row, column=3, value=spin.user.email if spin.user else '-')
+            ws.cell(row=row, column=4, value=spin.user.phone if spin.user else '-')
+            ws.cell(row=row, column=5, value=spin.prize.name if spin.prize else '-')
+            ws.cell(row=row, column=6, value='Hediye' if (spin.prize and spin.prize.prize_type == 'gift') else 'Ürün')
+            grant_info = adisyon_by_spin.get(spin.id)
+            ws.cell(row=row, column=7, value=grant_info[0] if grant_info else '-')
+            ws.cell(row=row, column=8, value=grant_info[1] if grant_info else '-')
+            ws.cell(row=row, column=9, value=info.get('name', '-'))
+            ws.cell(row=row, column=10, value=info.get('phone', '-'))
+            ws.cell(row=row, column=11, value=info.get('address', '-'))
+            ws.cell(row=row, column=12, value=info.get('note', '-'))
+            ws.cell(row=row, column=13, value=status_labels.get(spin.delivery_status, spin.delivery_status))
+            ws.cell(row=row, column=14, value=spin.spun_at.strftime('%d.%m.%Y %H:%M') if spin.spun_at else '-')
+
+        # Sütun genişlikleri
+        for col, width in zip(range(1, 15), [8, 22, 28, 15, 25, 10, 15, 20, 22, 15, 40, 25, 16, 18]):
+            ws.column_dimensions[openpyxl.utils.get_column_letter(col)].width = width
+
+        output = io.BytesIO()
+        wb.save(output)
+        output.seek(0)
+        filename = f'hediye_teslimatlari_{get_turkey_time().strftime("%Y%m%d_%H%M")}.xlsx'
+        return send_file(output, as_attachment=True, download_name=filename,
+                         mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+@app.route('/admin/wheel/spin/<int:spin_id>/mark_shipped', methods=['POST'])
+@login_required
+def admin_wheel_mark_shipped(spin_id):
+    """Çark hediyesini 'gönderildi' olarak işaretle"""
+    if not current_user.is_admin:
+        return jsonify({'success': False, 'error': 'Yetkisiz erişim'}), 403
+
+    try:
+        spin = WheelSpin.query.get_or_404(spin_id)
+        spin.delivery_status = 'shipped'
+        db.session.commit()
+        return jsonify({'success': True, 'message': 'Hediye gönderildi olarak işaretlendi.'})
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+# ---------------------------------------------------------------------------
+# Mağaza (paketli ürün satışı) + PayTR ödeme
+# ---------------------------------------------------------------------------
+
+def _get_shop_user():
+    """Sadece Authorization: Bearer <token> ile kimlik doğrular (user_id fallback'i yok)"""
+    auth_header = request.headers.get('Authorization', '')
+    if not auth_header.startswith('Bearer '):
+        return None
+    token = auth_header[7:].strip()
+    return User.query.filter_by(auth_token=token).first() if token else None
+
+def _valid_tc_kimlik_no(value):
+    """TC Kimlik No'nun resmi checksum algoritmasıyla geçerliliğini kontrol eder."""
+    if not value or len(value) != 11 or not value.isdigit() or value[0] == '0':
+        return False
+    digits = [int(d) for d in value]
+    odd_sum = digits[0] + digits[2] + digits[4] + digits[6] + digits[8]
+    even_sum = digits[1] + digits[3] + digits[5] + digits[7]
+    d10 = (odd_sum * 7 - even_sum) % 10
+    d11 = (sum(digits[:10])) % 10
+    return d10 == digits[9] and d11 == digits[10]
+
+def _shop_adjust_stock(order, sign):
+    """Sipariş kalemleri kadar stok düşer (sign=-1) veya iade eder (sign=+1). Sınırsız stoklar etkilenmez."""
+    for item in order.items:
+        if not item.product_id:
+            continue
+        product = ShopProduct.query.filter_by(id=item.product_id).with_for_update().first()
+        if product and product.stock is not None:
+            product.stock = max(0, product.stock + sign * item.quantity)
+
+def _client_ip():
+    ip = (request.headers.get('X-Forwarded-For') or request.remote_addr or '').split(',')[0].strip()
+    # IIS/ARR "1.2.3.4:5678" biçiminde port ekleyebilir
+    if ip.count(':') == 1:
+        ip = ip.split(':')[0]
+    return ip
+
+def paytr_settings():
+    return (
+        os.environ.get('PAYTR_MERCHANT_ID', '').strip(),
+        os.environ.get('PAYTR_MERCHANT_KEY', '').strip(),
+        os.environ.get('PAYTR_MERCHANT_SALT', '').strip(),
+    )
+
+def paytr_create_iframe_token(order):
+    """PayTR iFrame API'den ödeme token'ı alır. (token, hata) döndürür."""
+    merchant_id, merchant_key, merchant_salt = paytr_settings()
+    if not (merchant_id and merchant_key and merchant_salt):
+        return None, 'Ödeme altyapısı henüz yapılandırılmadı.'
+
+    test_mode = '1' if os.environ.get('PAYTR_TEST_MODE', '0') == '1' else '0'
+    user_ip = _client_ip()
+    email = order.user.email
+    payment_amount = str(int((Decimal(order.total_amount) * 100).to_integral_value()))
+    user_basket = base64.b64encode(json.dumps([
+        [i.product_name, f'{Decimal(i.unit_price):.2f}', i.quantity] for i in order.items
+    ]).encode('utf-8')).decode('ascii')
+    no_installment = '0'
+    max_installment = '0'
+    currency = 'TL'
+
+    hash_str = (merchant_id + user_ip + order.merchant_oid + email + payment_amount +
+                user_basket + no_installment + max_installment + currency + test_mode)
+    paytr_token = base64.b64encode(hmac.new(
+        merchant_key.encode('utf-8'), (hash_str + merchant_salt).encode('utf-8'), hashlib.sha256
+    ).digest()).decode('ascii')
+
+    base_url = request.url_root
+    payload = {
+        'merchant_id': merchant_id,
+        'user_ip': user_ip,
+        'merchant_oid': order.merchant_oid,
+        'email': email,
+        'payment_amount': payment_amount,
+        'paytr_token': paytr_token,
+        'user_basket': user_basket,
+        'debug_on': test_mode,
+        'no_installment': no_installment,
+        'max_installment': max_installment,
+        'user_name': order.recipient_name[:60],
+        'user_address': f'{order.address} {order.district}/{order.city}'[:400],
+        'user_phone': order.phone[:20],
+        'merchant_ok_url': f'{base_url}shop/payment/success',
+        'merchant_fail_url': f'{base_url}shop/payment/fail',
+        'timeout_limit': '30',
+        'currency': currency,
+        'test_mode': test_mode,
+        'lang': 'tr',
+    }
+    try:
+        resp = external_requests.post('https://www.paytr.com/odeme/api/get-token', data=payload, timeout=20)
+        result = resp.json()
+    except Exception as e:
+        print(f'PayTR token hatası: {e}')
+        return None, 'Ödeme servisine ulaşılamadı. Lütfen tekrar deneyin.'
+    if result.get('status') == 'success':
+        return result.get('token'), None
+    print(f"PayTR token reddedildi: {result.get('reason')}")
+    return None, 'Ödeme başlatılamadı. Lütfen tekrar deneyin.'
+
+@app.route('/api/shop/products', methods=['GET'])
+def api_shop_products():
+    """Mağazadaki aktif ürünler"""
+    try:
+        products = ShopProduct.query.filter(ShopProduct.is_active == True)\
+            .order_by(ShopProduct.sort_order.asc(), ShopProduct.created_at.desc()).all()
+        base_url = request.url_root
+        return jsonify({'success': True, 'products': [p.to_dict(base_url) for p in products]})
+    except Exception as e:
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+@app.route('/api/shop/contracts', methods=['GET'])
+def api_shop_contracts():
+    """Sözleşme metinlerini döndürür (mesafeli satış, iptal iade)"""
+    try:
+        distance_sales = get_site_setting('distance_sales_contract') or ''
+        cancellation_refund = get_site_setting('cancellation_refund_policy') or ''
+        return jsonify({
+            'success': True,
+            'distance_sales_contract': distance_sales,
+            'cancellation_refund_policy': cancellation_refund
+        })
+    except Exception as e:
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+# --- İl/ilçe/mahalle listesi proxy'si (TurkiyeAPI v2) ---
+# Mobil uygulama dış servise doğrudan gitmek yerine buradan alır; sonuçlar bellekte önbelleğe alınır.
+_GEO_API_BASE = 'https://api.turkiyeapi.dev/v2'
+_GEO_CACHE_TTL = 60 * 60 * 24  # 24 saat
+_geo_cache = {}
+
+
+def _geo_fetch(path, params):
+    key = (path, tuple(sorted(params.items())))
+    hit = _geo_cache.get(key)
+    if hit and hit[0] > time.time():
+        return hit[1]
+    resp = external_requests.get(f'{_GEO_API_BASE}/{path}', params=params, timeout=10)
+    resp.raise_for_status()
+    items = [{'id': it['id'], 'name': it['name']} for it in (resp.json().get('data') or [])]
+    _geo_cache[key] = (time.time() + _GEO_CACHE_TTL, items)
+    return items
+
+
+def _geo_arg(name):
+    try:
+        return int(request.args.get(name) or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+@app.route('/api/geo/provinces')
+def api_geo_provinces():
+    try:
+        return jsonify({'success': True, 'items': _geo_fetch('provinces', {'limit': 100})})
+    except Exception:
+        return jsonify({'success': False, 'error': 'İl listesi alınamadı'}), 502
+
+
+@app.route('/api/geo/districts')
+def api_geo_districts():
+    province_id = _geo_arg('province_id')
+    if not province_id:
+        return jsonify({'success': False, 'error': 'province_id gerekli'}), 400
+    try:
+        return jsonify({'success': True, 'items': _geo_fetch('districts', {'provinceId': province_id, 'limit': 200})})
+    except Exception:
+        return jsonify({'success': False, 'error': 'İlçe listesi alınamadı'}), 502
+
+
+@app.route('/api/geo/neighborhoods')
+def api_geo_neighborhoods():
+    district_id = _geo_arg('district_id')
+    if not district_id:
+        return jsonify({'success': False, 'error': 'district_id gerekli'}), 400
+    try:
+        return jsonify({'success': True, 'items': _geo_fetch('neighborhoods', {'districtId': district_id, 'limit': 500})})
+    except Exception:
+        return jsonify({'success': False, 'error': 'Mahalle listesi alınamadı'}), 502
+
+
+@app.route('/api/shop/orders', methods=['GET', 'POST'])
+def api_shop_orders():
+    """GET: kullanıcının siparişleri. POST: sepetten sipariş oluşturur ve ödeme adresini döndürür."""
+    user = _get_shop_user()
+    if not user:
+        return jsonify({'success': False, 'error': 'Geçersiz veya süresi dolmuş token'}), 401
+
+    if request.method == 'GET':
+        orders = ShopOrder.query.filter(
+            ShopOrder.user_id == user.id,
+            ShopOrder.status.notin_(('pending_payment', 'failed'))
+        ).order_by(ShopOrder.created_at.desc()).all()
+        return jsonify({'success': True, 'orders': [o.to_dict() for o in orders]})
+
+    try:
+        data = request.get_json(silent=True) or {}
+
+        delivery = data.get('delivery') if isinstance(data.get('delivery'), dict) else {}
+        fields = {}
+        for key, label, max_len in (('name', 'Ad soyad', 100), ('phone', 'Telefon', 30),
+                                    ('email', 'E-posta', 120),
+                                    ('city', 'İl', 60), ('district', 'İlçe', 60),
+                                    ('neighborhood', 'Mahalle', 100), ('address', 'Adres', 500)):
+            value = str(delivery.get(key) or '').strip()
+            if not value:
+                return jsonify({'success': False, 'error': f'{label} gereklidir'}), 400
+            fields[key] = value[:max_len]
+        if '@' not in fields['email']:
+            return jsonify({'success': False, 'error': 'Geçerli bir e-posta adresi girin'}), 400
+        note = str(delivery.get('note') or '').strip()[:500]
+
+        # TC Kimlik No (opsiyonel; girildiyse resmi algoritmayla doğrulanır)
+        tc_kimlik_no = str(delivery.get('tc_kimlik_no') or '').strip()
+        if tc_kimlik_no and not _valid_tc_kimlik_no(tc_kimlik_no):
+            return jsonify({'success': False, 'error': 'Geçerli bir TC Kimlik No girin'}), 400
+
+        # Fatura bilgileri
+        wants_invoice = bool(delivery.get('wants_invoice'))
+        invoice_company_name = str(delivery.get('invoice_company_name') or '').strip()[:200] if wants_invoice else None
+        invoice_tax_office = str(delivery.get('invoice_tax_office') or '').strip()[:100] if wants_invoice else None
+        invoice_tax_number = str(delivery.get('invoice_tax_number') or '').strip()[:50] if wants_invoice else None
+        invoice_tax_id = str(delivery.get('invoice_tax_id') or '').strip()[:50] if wants_invoice else None
+
+        if wants_invoice:
+            if not invoice_company_name:
+                return jsonify({'success': False, 'error': 'Firma ünvanı gereklidir'}), 400
+            if not invoice_tax_office:
+                return jsonify({'success': False, 'error': 'Vergi dairesi gereklidir'}), 400
+            if not invoice_tax_number:
+                return jsonify({'success': False, 'error': 'Vergi numarası gereklidir'}), 400
+            if not invoice_tax_id:
+                return jsonify({'success': False, 'error': 'Vergi kimlik numarası gereklidir'}), 400
+
+        # Sözleşme kabulü
+        accepted_distance_sales = bool(data.get('accepted_distance_sales'))
+        accepted_pre_info = bool(data.get('accepted_pre_info'))
+
+        if not accepted_distance_sales or not accepted_pre_info:
+            return jsonify({'success': False, 'error': 'Lütfen tüm sözleşmeleri okuyup onaylayın'}), 400
+
+        quantities = {}
+        raw_items = data.get('items') if isinstance(data.get('items'), list) else []
+        for raw in raw_items:
+            try:
+                product_id = int(raw.get('product_id'))
+                quantity = int(raw.get('quantity'))
+            except (AttributeError, TypeError, ValueError):
+                return jsonify({'success': False, 'error': 'Geçersiz sepet'}), 400
+            if quantity < 1:
+                return jsonify({'success': False, 'error': 'Geçersiz sepet'}), 400
+            quantities[product_id] = quantities.get(product_id, 0) + quantity
+        if not quantities:
+            return jsonify({'success': False, 'error': 'Sepetiniz boş'}), 400
+
+        order = ShopOrder(
+            merchant_oid=f'RV{secrets.token_hex(12)}',
+            user_id=user.id,
+            status='pending_payment',
+            total_amount=Decimal('0'),
+            recipient_name=fields['name'], phone=fields['phone'], contact_email=fields['email'],
+            tc_kimlik_no=tc_kimlik_no or None,
+            city=fields['city'], district=fields['district'], neighborhood=fields['neighborhood'],
+            address=fields['address'], note=note or None,
+            accepted_distance_sales=accepted_distance_sales,
+            accepted_pre_info=accepted_pre_info,
+            contract_accepted_at=get_turkey_time() if (accepted_distance_sales and accepted_pre_info) else None,
+            wants_invoice=wants_invoice,
+            invoice_company_name=invoice_company_name,
+            invoice_tax_office=invoice_tax_office,
+            invoice_tax_number=invoice_tax_number,
+            invoice_tax_id=invoice_tax_id,
+        )
+        total = Decimal('0')
+        for product_id, quantity in quantities.items():
+            product = db.session.get(ShopProduct, product_id)
+            if not product or not product.is_active:
+                return jsonify({'success': False, 'error': 'Sepetinizdeki bir ürün artık satışta değil'}), 400
+            if quantity > 99 or (product.stock is not None and quantity > product.stock):
+                return jsonify({'success': False, 'error': f'{product.name} için yeterli stok yok'}), 400
+            order.items.append(ShopOrderItem(
+                product_id=product.id, product_name=product.name,
+                unit_price=product.price, quantity=quantity
+            ))
+            total += Decimal(product.price) * quantity
+        order.total_amount = total
+
+        db.session.add(order)
+        db.session.commit()
+        return jsonify({
+            'success': True,
+            'order': order.to_dict(),
+            'payment_url': f'{request.url_root}shop/pay/{order.merchant_oid}',
+        })
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+@app.route('/api/shop/orders/<int:order_id>', methods=['GET'])
+def api_shop_order_detail(order_id):
+    """Tek sipariş (ödeme sonrası durum sorgusu için)"""
+    user = _get_shop_user()
+    if not user:
+        return jsonify({'success': False, 'error': 'Geçersiz veya süresi dolmuş token'}), 401
+    order = ShopOrder.query.filter_by(id=order_id, user_id=user.id).first()
+    if not order:
+        return jsonify({'success': False, 'error': 'Sipariş bulunamadı'}), 404
+    return jsonify({'success': True, 'order': order.to_dict()})
+
+@app.route('/shop/pay/<merchant_oid>')
+def shop_pay(merchant_oid):
+    """Uygulama içi WebView'de açılan PayTR ödeme sayfası"""
+    order = ShopOrder.query.filter_by(merchant_oid=merchant_oid).first()
+    if not order:
+        return render_template('shop_pay.html', token=None, error='Sipariş bulunamadı.'), 404
+    if order.status != 'pending_payment':
+        return redirect(url_for('shop_payment_result', result='success' if order.status != 'failed' else 'fail'))
+    token, error = paytr_create_iframe_token(order)
+    return render_template('shop_pay.html', token=token, error=error, order=order)
+
+@app.route('/shop/payment/<result>')
+def shop_payment_result(result):
+    """PayTR'nin ödeme sonrası yönlendirdiği sayfa (uygulama bu adresi yakalayıp WebView'i kapatır).
+    Siparişin onayı buradan değil, /paytr/callback bildiriminden gelir."""
+    if result not in ('success', 'fail'):
+        return redirect(url_for('index'))
+    return render_template('shop_payment_result.html', success=(result == 'success'))
+
+@app.route('/paytr/callback', methods=['POST'])
+def paytr_callback():
+    """PayTR ödeme sonucu bildirimi (PayTR panelindeki Bildirim URL)"""
+    _, merchant_key, merchant_salt = paytr_settings()
+    merchant_oid = request.form.get('merchant_oid', '')
+    status = request.form.get('status', '')
+    total_amount = request.form.get('total_amount', '')
+
+    expected = base64.b64encode(hmac.new(
+        merchant_key.encode('utf-8'),
+        (merchant_oid + merchant_salt + status + total_amount).encode('utf-8'),
+        hashlib.sha256
+    ).digest()).decode('ascii')
+    if not merchant_key or not hmac.compare_digest(expected, request.form.get('hash', '')):
+        return Response('PAYTR notification failed: bad hash', status=400, mimetype='text/plain')
+
+    try:
+        order = ShopOrder.query.filter_by(merchant_oid=merchant_oid).with_for_update().first()
+        # Aynı bildirim birden fazla gelebilir; sadece sonuçlanmamış siparişler işlenir
+        if order and order.status in ('pending_payment', 'failed'):
+            if status == 'success':
+                order.status = 'paid'
+                order.paid_at = get_turkey_time()
+                order.failed_reason = None
+                order.is_test = request.form.get('test_mode') == '1'
+                _shop_adjust_stock(order, -1)
+                db.session.commit()
+                # Ödeme alındıktan sonra departmana ve müşteriye e-posta bildirimi gönder
+                try:
+                    send_order_notification_email(order)
+                except Exception as email_error:
+                    print(f"Sipariş e-posta bildirimi hatası: {email_error}")
+                try:
+                    send_order_confirmation_email(order)
+                except Exception as email_error:
+                    print(f"Müşteri onay e-postası hatası: {email_error}")
+            elif order.status == 'pending_payment':
+                order.status = 'failed'
+                order.failed_reason = (request.form.get('failed_reason_msg') or '')[:300] or None
+                db.session.commit()
+    except Exception as e:
+        db.session.rollback()
+        print(f'PayTR callback hatası: {e}')
+        return Response('ERROR', status=500, mimetype='text/plain')
+    return Response('OK', mimetype='text/plain')
+
+# Admin - Mağaza ürün yönetimi
+
+def _shop_product_apply_form(product):
+    """Formdaki değerleri ürüne yazar; geçersiz girişte ValueError fırlatır."""
+    name = request.form.get('name', '').strip()
+    if not name:
+        raise ValueError('Ürün adı gereklidir.')
+    try:
+        price = Decimal(request.form.get('price', '').strip().replace(',', '.')).quantize(Decimal('0.01'))
+    except InvalidOperation:
+        raise ValueError('Geçerli bir fiyat girin.')
+    if price <= 0:
+        raise ValueError('Fiyat sıfırdan büyük olmalıdır.')
+    stock_raw = request.form.get('stock', '').strip()
+    try:
+        stock = int(stock_raw) if stock_raw else None
+        sort_order = int(request.form.get('sort_order', '').strip() or 0)
+    except ValueError:
+        raise ValueError('Stok ve sıra tam sayı olmalıdır.')
+    if stock is not None and stock < 0:
+        raise ValueError('Stok negatif olamaz.')
+
+    product.name = name[:200]
+    product.description = request.form.get('description', '').strip() or None
+    product.price = price
+    product.stock = stock
+    product.sort_order = sort_order
+    product.is_active = bool(request.form.get('is_active'))
+
+    file = request.files.get('image')
+    if file and file.filename:
+        if not allowed_file(file.filename):
+            raise ValueError('Görsel PNG, JPG veya GIF olmalıdır.')
+        filename = f"shop_{int(datetime.now().timestamp())}_{secure_filename(file.filename)}"
+        file.save(os.path.join(app.config['UPLOAD_FOLDER'], filename))
+        _shop_remove_image(product.image_filename)
+        product.image_filename = filename
+
+def _shop_remove_image(filename):
+    if filename:
+        path = os.path.join(app.config['UPLOAD_FOLDER'], filename)
+        if os.path.exists(path):
+            os.remove(path)
+
+@app.route('/admin/shop', methods=['GET', 'POST'])
+@login_required
+def admin_shop():
+    """Admin mağaza ürün yönetimi"""
+    if not current_user.is_admin:
+        flash('Bu sayfaya erişim yetkiniz yok!', 'error')
+        return redirect(url_for('dashboard'))
+
+    if request.method == 'POST':
+        # Sözleşme metinleri kaydetme
+        if request.form.get('action') == 'save_contracts':
+            distance_sales = request.form.get('distance_sales_contract', '').strip()
+            cancellation_refund = request.form.get('cancellation_refund_policy', '').strip()
+            set_site_setting('distance_sales_contract', distance_sales)
+            set_site_setting('cancellation_refund_policy', cancellation_refund)
+            flash('Sözleşme metinleri güncellendi.', 'success')
+            return redirect(url_for('admin_shop'))
+        
+        # Sipariş bildirim e-postası ayarı
+        if 'shop_admin_email' in request.form:
+            email = request.form.get('shop_admin_email', '').strip()
+            if email and '@' in email:
+                set_site_setting('shop_admin_email', email)
+                flash('Sipariş bildirim e-postası güncellendi.', 'success')
+            else:
+                flash('Geçerli bir e-posta adresi girin.', 'error')
+            return redirect(url_for('admin_shop'))
+        
+        try:
+            product = ShopProduct()
+            _shop_product_apply_form(product)
+            db.session.add(product)
+            db.session.commit()
+            flash('Ürün başarıyla eklendi!', 'success')
+        except ValueError as e:
+            db.session.rollback()
+            flash(str(e), 'error')
+        except Exception as e:
+            db.session.rollback()
+            flash(f'Ürün eklenirken hata: {str(e)}', 'error')
+        return redirect(url_for('admin_shop'))
+
+    products = ShopProduct.query.order_by(ShopProduct.sort_order.asc(), ShopProduct.created_at.desc()).all()
+    new_order_count = ShopOrder.query.filter_by(status='paid').count()
+    paytr_ready = all(paytr_settings())
+    shop_admin_email = get_site_setting('shop_admin_email') or os.environ.get('SHOP_ADMIN_EMAIL', '')
+    distance_sales_contract = get_site_setting('distance_sales_contract') or ''
+    cancellation_refund_policy = get_site_setting('cancellation_refund_policy') or ''
+    return render_template('admin_shop.html', products=products,
+                           new_order_count=new_order_count, paytr_ready=paytr_ready,
+                           paytr_test_mode=os.environ.get('PAYTR_TEST_MODE', '0') == '1',
+                           shop_admin_email=shop_admin_email,
+                           distance_sales_contract=distance_sales_contract,
+                           cancellation_refund_policy=cancellation_refund_policy)
+
+@app.route('/admin/shop/products/<int:product_id>/update', methods=['POST'])
+@login_required
+def admin_shop_product_update(product_id):
+    if not current_user.is_admin:
+        flash('Bu sayfaya erişim yetkiniz yok!', 'error')
+        return redirect(url_for('dashboard'))
+    try:
+        product = db.session.get(ShopProduct, product_id)
+        if not product:
+            flash('Ürün bulunamadı.', 'error')
+            return redirect(url_for('admin_shop'))
+        _shop_product_apply_form(product)
+        db.session.commit()
+        flash('Ürün güncellendi.', 'success')
+    except ValueError as e:
+        db.session.rollback()
+        flash(str(e), 'error')
+    except Exception as e:
+        db.session.rollback()
+        flash(f'Ürün güncellenirken hata: {str(e)}', 'error')
+    return redirect(url_for('admin_shop'))
+
+@app.route('/admin/shop/products/<int:product_id>/toggle', methods=['POST'])
+@login_required
+def admin_shop_product_toggle(product_id):
+    if not current_user.is_admin:
+        return jsonify({'success': False, 'error': 'Yetkisiz erişim'}), 403
+    try:
+        product = db.session.get(ShopProduct, product_id)
+        if not product:
+            return jsonify({'success': False, 'error': 'Ürün bulunamadı'}), 404
+        product.is_active = not product.is_active
+        db.session.commit()
+        return jsonify({'success': True, 'is_active': product.is_active})
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+@app.route('/admin/shop/products/<int:product_id>/delete', methods=['POST'])
+@login_required
+def admin_shop_product_delete(product_id):
+    if not current_user.is_admin:
+        return jsonify({'success': False, 'error': 'Yetkisiz erişim'}), 403
+    try:
+        product = db.session.get(ShopProduct, product_id)
+        if not product:
+            return jsonify({'success': False, 'error': 'Ürün bulunamadı'}), 404
+        # Geçmiş siparişler ürün adını/fiyatını kendi üzerinde saklar
+        ShopOrderItem.query.filter_by(product_id=product.id).update({'product_id': None})
+        image_filename = product.image_filename
+        db.session.delete(product)
+        db.session.commit()
+        _shop_remove_image(image_filename)
+        return jsonify({'success': True})
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+# Admin - Mağaza sipariş yönetimi
+@app.route('/admin/shop/orders')
+@login_required
+def admin_shop_orders():
+    if not current_user.is_admin:
+        flash('Bu sayfaya erişim yetkiniz yok!', 'error')
+        return redirect(url_for('dashboard'))
+
+    status = request.args.get('status', 'active')
+    query = ShopOrder.query
+    if status == 'active':
+        query = query.filter(ShopOrder.status.in_(('paid', 'preparing', 'shipped')))
+    elif status == 'unpaid':
+        query = query.filter(ShopOrder.status.in_(('pending_payment', 'failed')))
+    elif status in SHOP_ORDER_STATUSES:
+        query = query.filter(ShopOrder.status == status)
+    else:
+        status = 'all'
+    try:
+        page = int(request.args.get('page', 1))
+    except ValueError:
+        page = 1
+    orders_page = query.order_by(ShopOrder.created_at.desc()).paginate(page=page, per_page=25, error_out=False)
+    return render_template('admin_shop_orders.html', orders_page=orders_page, status=status,
+                           statuses=SHOP_ORDER_STATUSES, admin_statuses=SHOP_ORDER_ADMIN_STATUSES)
+
+@app.route('/admin/shop/orders/<int:order_id>/update', methods=['POST'])
+@login_required
+def admin_shop_order_update(order_id):
+    """Sipariş durumunu ve kargo bilgisini günceller"""
+    if not current_user.is_admin:
+        flash('Bu sayfaya erişim yetkiniz yok!', 'error')
+        return redirect(url_for('dashboard'))
+    back = redirect(request.referrer or url_for('admin_shop_orders'))
+    try:
+        order = ShopOrder.query.filter_by(id=order_id).with_for_update().first()
+        if not order:
+            flash('Sipariş bulunamadı.', 'error')
+            return back
+        if order.status not in SHOP_ORDER_ADMIN_STATUSES:
+            flash('Ödemesi alınmamış siparişin durumu değiştirilemez.', 'error')
+            return back
+        new_status = request.form.get('status', order.status)
+        if new_status not in SHOP_ORDER_ADMIN_STATUSES:
+            flash('Geçersiz durum.', 'error')
+            return back
+
+        if new_status != order.status:
+            # İptalde stok iade edilir, iptalden geri alınırsa tekrar düşülür
+            if new_status == 'cancelled':
+                _shop_adjust_stock(order, +1)
+            elif order.status == 'cancelled':
+                _shop_adjust_stock(order, -1)
+            if new_status == 'shipped' and not order.shipped_at:
+                order.shipped_at = get_turkey_time()
+            order.status = new_status
+        order.tracking_company = request.form.get('tracking_company', '').strip()[:60] or None
+        order.tracking_number = request.form.get('tracking_number', '').strip()[:60] or None
+        db.session.commit()
+        flash(f'#{order.id} numaralı sipariş güncellendi.', 'success')
+    except Exception as e:
+        db.session.rollback()
+        flash(f'Sipariş güncellenirken hata: {str(e)}', 'error')
+    return back
+
+# Web arayüzü kapatıldı: tarayıcıdan sadece indirme sayfası açık.
+# Mobil uygulamanın ihtiyaç duyduğu uçlar (/api, PayTR callback, uygulama içi ödeme) çalışmaya devam eder.
+@app.before_request
+def _web_shutdown_guard():
+    path = request.path
+    if (path.startswith('/api/') or path.startswith('/static/')
+            or path in ('/download', '/download-apk')
+            or path.startswith('/shop/pay') or path.startswith('/shop/payment')
+            or path == '/paytr/callback'
+            # Yönetici erişimi: login + admin paneli + şifre sıfırlama sayfaları
+            or path in ('/login', '/logout', '/forgot_password')
+            or path.startswith('/admin')
+            or path.startswith('/branch/')
+            or path == '/scan_qr'
+            or path.startswith('/reset_password')
+            or path.startswith('/verify_email')):
+        return None
+    return redirect(url_for('download_page'))
 
 @app.route('/download')
 def download_page():
@@ -8490,10 +11510,11 @@ def download_apk():
         flash('APK dosyası bulunamadı.', 'error')
         return redirect(url_for('index'))
 
+# Veritabanı tablolarını oluştur (WSGI ve doğrudan çalıştırma için modül seviyesinde)
+with app.app_context():
+    db.create_all()
+
 if __name__ == '__main__':
-    with app.app_context():
-        db.create_all()
-    
     debug_mode = os.environ.get('FLASK_ENV') != 'production'
     print("HTTP modu aktif - Port 1519")
     app.run(debug=debug_mode, host='0.0.0.0', port=1519)

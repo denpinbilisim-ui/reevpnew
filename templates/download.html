@@ -77,12 +77,32 @@
         max-width: 320px;
         margin: 0 auto 20px;
     }
+    .web-warning {
+        background: linear-gradient(135deg, #fff3cd, #ffeeba);
+        border: 1px solid #ffc107;
+        color: #664d03;
+        border-radius: 12px;
+        padding: 16px 20px;
+        font-weight: 600;
+        font-size: 15px;
+        line-height: 1.5;
+        margin-bottom: 30px;
+    }
+    .web-warning i {
+        color: #fd7e14;
+        margin-right: 8px;
+    }
 </style>
 
 <div class="download-container">
     <div class="download-card">
         <h1 class="mb-3">REEV Points</h1>
         <h4 class="text-muted mb-4">Mobil Uygulamayı İndirin</h4>
+
+        <div class="web-warning">
+            <i class="fas fa-exclamation-triangle"></i>
+            SİSTEM KULLANIMI İÇİN BELİRTİLEN BUTONLARDAN UYGULAMAYI KURUN VE KULLANIMA KALDIĞINIZ YERDEN DEVAM EDİN
+        </div>
 
         {% if app_store_link %}
             <a href="{{ app_store_link }}" target="_blank" rel="noopener" class="store-btn appstore-btn">
@@ -112,10 +132,8 @@
             </div>
         {% endif %}
 
-        <div class="mt-4">
-            <a href="{{ url_for('index') }}" class="btn btn-outline-secondary btn-lg">
-                <i class="fas fa-arrow-left"></i> Ana Sayfaya Dön
-            </a>
+        <div class="mt-4 text-muted" style="font-size: 14px;">
+            <i class="fas fa-mobile-alt"></i> Sistemi yalnızca mobil uygulama üzerinden kullanabilirsiniz.
         </div>
     </div>
 </div>

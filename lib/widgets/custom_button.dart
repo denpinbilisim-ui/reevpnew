@@ -27,54 +27,66 @@ class CustomButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final enabled = onPressed != null && !isLoading;
+    final foreground =
+        enabled || isLoading ? (textColor ?? Colors.white) : AppTheme.mutedColor;
+    final useGradient = gradientColors != null && (enabled || isLoading);
+
     return Container(
       width: width ?? double.infinity,
-      height: height ?? 50,
-      decoration: gradientColors != null
-          ? BoxDecoration(
+      height: height ?? 48,
+      decoration: useGradient
+          ? ShapeDecoration(
               gradient: LinearGradient(
                 begin: Alignment.topLeft,
                 end: Alignment.bottomRight,
                 colors: gradientColors!,
               ),
-              borderRadius: const BorderRadius.all(Radius.circular(25)),
+              shape: const StadiumBorder(),
             )
-          : AppTheme.buttonGradient,
+          : null,
       child: ElevatedButton(
-        onPressed: isLoading ? null : onPressed,
+        onPressed: enabled ? onPressed : null,
         style: ElevatedButton.styleFrom(
-          backgroundColor: Colors.transparent,
+          backgroundColor: useGradient
+              ? Colors.transparent
+              : (backgroundColor ?? AppTheme.primaryColor),
+          disabledBackgroundColor: isLoading
+              ? (useGradient
+                  ? Colors.transparent
+                  : (backgroundColor ?? AppTheme.primaryColor))
+              : AppTheme.cardBorder,
           shadowColor: Colors.transparent,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(25),
-          ),
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          shape: const StadiumBorder(),
         ),
         child: isLoading
-            ? const SizedBox(
+            ? SizedBox(
                 width: 20,
                 height: 20,
                 child: CircularProgressIndicator(
                   strokeWidth: 2,
-                  valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
+                  valueColor: AlwaysStoppedAnimation<Color>(foreground),
                 ),
               )
             : Row(
                 mainAxisAlignment: MainAxisAlignment.center,
+                mainAxisSize: MainAxisSize.min,
                 children: [
                   if (icon != null) ...[
-                    Icon(
-                      icon,
-                      color: textColor ?? Colors.white,
-                      size: 20,
-                    ),
+                    Icon(icon, color: foreground, size: 20),
                     const SizedBox(width: 8),
                   ],
-                  Text(
-                    text,
-                    style: TextStyle(
-                      color: textColor ?? Colors.white,
-                      fontSize: 16,
-                      fontWeight: FontWeight.w600,
+                  Flexible(
+                    child: Text(
+                      text,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: foreground,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ),
                 ],

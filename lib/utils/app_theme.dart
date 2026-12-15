@@ -1,40 +1,90 @@
 import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
 
 class AppTheme {
-  // Web projesindeki renkler
-  static const Color primaryColor =
-      Color(0xFF8B4513); // --primary-color: #8B4513
-  static const Color secondaryColor =
-      Color(0xFFD2691E); // --secondary-color: #D2691E
-  static const Color accentColor = Color(0xFFF4A460); // --accent-color: #F4A460
-  static const Color bgStart = Color(0xFFF8F9FA); // Sedefli beyaz başlangıç
-  static const Color bgMid = Color(0xFFF2F3F5); // Sedefli beyaz orta
-  static const Color bgEnd = Color(0xFFEDEEF0); // Sedefli beyaz bitiş
-  static const Color cardBg = Color(0xFFFFFFFF); // Tam beyaz kart
-  static const Color cardBorder = Color(0xFFE0E0E0); // Açık gri kart kenarı
+  // Marka renkleri
+  static const Color primaryColor = Color(0xFF1F4B3F);
+  static const Color secondaryColor = Color(0xFF2E6654);
+  static const Color accentColor = Color(0xFFB8893B);
+  static const Color accentSoft = Color(0xFFEEF3F0);
+  static const Color cardBg = Color(0xFFFFFFFF);
+  static const Color cardBorder = Color(0xFFE7EBE9);
+  static const Color textColor = Color(0xFF1C1F1E);
+  static const Color mutedColor = Color(0xFF6A716E);
+
+  // Anlamsal renkler
+  static const Color successColor = Color(0xFF2E7D4F);
+  static const Color warningColor = Color(0xFFA86A12);
+  static const Color dangerColor = Color(0xFFB3382C);
+  static const Color dangerSoft = Color(0xFFFBECEA);
+
+  // Köşe yarıçapları
+  static const double radiusSm = 8;
+  static const double radiusMd = 16;
+  static const double radiusLg = 24;
 
   static ThemeData get lightTheme {
-    return ThemeData(
+    final base = ThemeData(
       useMaterial3: true,
-      fontFamily: 'Segoe UI',
-
+      scaffoldBackgroundColor: cardBg,
       colorScheme: ColorScheme.fromSeed(
         seedColor: primaryColor,
         brightness: Brightness.light,
+      ).copyWith(
+        primary: primaryColor,
+        onPrimary: Colors.white,
+        secondary: accentColor,
+        surface: cardBg,
+        onSurface: textColor,
+        error: dangerColor,
+        outline: cardBorder,
       ),
+    );
+
+    // Text theme
+    final textTheme = GoogleFonts.interTextTheme(base.textTheme).copyWith(
+      headlineLarge: GoogleFonts.inter(
+        fontSize: 32,
+        fontWeight: FontWeight.w700,
+        letterSpacing: -0.8,
+        color: textColor,
+      ),
+      headlineMedium: GoogleFonts.inter(
+        fontSize: 26,
+        fontWeight: FontWeight.w700,
+        letterSpacing: -0.6,
+        color: textColor,
+      ),
+      titleLarge: GoogleFonts.inter(
+        fontSize: 20,
+        fontWeight: FontWeight.w600,
+        color: textColor,
+      ),
+      titleMedium: GoogleFonts.inter(
+        fontSize: 16,
+        fontWeight: FontWeight.w600,
+        color: textColor,
+      ),
+      bodyLarge: GoogleFonts.inter(fontSize: 16, color: textColor),
+      bodyMedium: GoogleFonts.inter(fontSize: 14, color: textColor),
+      bodySmall: GoogleFonts.inter(fontSize: 12, color: mutedColor),
+      labelLarge: GoogleFonts.inter(
+        fontSize: 15,
+        fontWeight: FontWeight.w600,
+        color: textColor,
+      ),
+    );
+
+    return base.copyWith(
+      textTheme: textTheme,
 
       // AppBar theme
-      appBarTheme: const AppBarTheme(
+      appBarTheme: AppBarTheme(
         backgroundColor: Colors.transparent,
         elevation: 0,
         scrolledUnderElevation: 0,
-        titleTextStyle: TextStyle(
-          fontSize: 20,
-          fontWeight: FontWeight.bold,
-          color: Colors.black87,
-          fontFamily: 'Segoe UI',
-        ),
-        iconTheme: IconThemeData(color: Colors.black87),
+        titleTextStyle: textTheme.titleLarge,
+        iconTheme: const IconThemeData(color: textColor),
       ),
 
       // Card theme
@@ -42,7 +92,7 @@ class AppTheme {
         color: cardBg,
         elevation: 0,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.all(Radius.circular(16)),
+          borderRadius: BorderRadius.all(Radius.circular(radiusMd)),
           side: BorderSide(color: cardBorder, width: 1),
         ),
       ),
@@ -52,16 +102,31 @@ class AppTheme {
         style: ElevatedButton.styleFrom(
           backgroundColor: primaryColor,
           foregroundColor: Colors.white,
+          disabledBackgroundColor: cardBorder,
+          disabledForegroundColor: mutedColor,
           elevation: 0,
-          padding: const EdgeInsets.symmetric(horizontal: 30, vertical: 15),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(25),
-          ),
-          textStyle: const TextStyle(
-            fontSize: 16,
-            fontWeight: FontWeight.w600,
-            fontFamily: 'Segoe UI',
-          ),
+          minimumSize: const Size(0, 48),
+          padding: const EdgeInsets.symmetric(horizontal: 24),
+          shape: const StadiumBorder(),
+          textStyle: textTheme.labelLarge,
+        ),
+      ),
+
+      outlinedButtonTheme: OutlinedButtonThemeData(
+        style: OutlinedButton.styleFrom(
+          foregroundColor: primaryColor,
+          minimumSize: const Size(0, 48),
+          padding: const EdgeInsets.symmetric(horizontal: 24),
+          side: const BorderSide(color: primaryColor),
+          shape: const StadiumBorder(),
+          textStyle: textTheme.labelLarge,
+        ),
+      ),
+
+      textButtonTheme: TextButtonThemeData(
+        style: TextButton.styleFrom(
+          foregroundColor: primaryColor,
+          textStyle: textTheme.labelLarge,
         ),
       ),
 
@@ -71,11 +136,11 @@ class AppTheme {
         fillColor: cardBg,
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(12),
-          borderSide: BorderSide(color: cardBorder),
+          borderSide: const BorderSide(color: cardBorder),
         ),
         enabledBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(12),
-          borderSide: BorderSide(color: cardBorder),
+          borderSide: const BorderSide(color: cardBorder),
         ),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(12),
@@ -85,76 +150,39 @@ class AppTheme {
             const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
       ),
 
-      // Text theme
-      textTheme: const TextTheme(
-        headlineLarge: TextStyle(
-          fontSize: 32,
-          fontWeight: FontWeight.bold,
-          color: Colors.black87,
-          fontFamily: 'Segoe UI',
+      progressIndicatorTheme:
+          const ProgressIndicatorThemeData(color: primaryColor),
+
+      snackBarTheme: SnackBarThemeData(
+        behavior: SnackBarBehavior.floating,
+        backgroundColor: textColor,
+        contentTextStyle:
+            textTheme.bodyMedium?.copyWith(color: Colors.white),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
         ),
-        headlineMedium: TextStyle(
-          fontSize: 24,
-          fontWeight: FontWeight.bold,
-          color: Colors.black87,
-          fontFamily: 'Segoe UI',
-        ),
-        titleLarge: TextStyle(
-          fontSize: 20,
-          fontWeight: FontWeight.w600,
-          color: Colors.black87,
-          fontFamily: 'Segoe UI',
-        ),
-        bodyLarge: TextStyle(
-          fontSize: 16,
-          color: Colors.black87,
-          fontFamily: 'Segoe UI',
-        ),
-        bodyMedium: TextStyle(
-          fontSize: 14,
-          color: Colors.black87,
-          fontFamily: 'Segoe UI',
+      ),
+
+      bottomSheetTheme: const BottomSheetThemeData(
+        backgroundColor: cardBg,
+        surfaceTintColor: Colors.transparent,
+        showDragHandle: true,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(radiusLg)),
         ),
       ),
     );
   }
 
-  // Sedefli beyaz gradient background
   static BoxDecoration get backgroundDecoration {
-    return const BoxDecoration(
-      gradient: LinearGradient(
-        begin: Alignment.topCenter,
-        end: Alignment.bottomCenter,
-        colors: [bgStart, bgMid, bgEnd],
-      ),
-    );
+    return const BoxDecoration(color: cardBg);
   }
 
-  // Glassmorphism card decoration
   static BoxDecoration get cardDecoration {
     return BoxDecoration(
       color: cardBg,
-      borderRadius: BorderRadius.circular(16),
+      borderRadius: BorderRadius.circular(radiusMd),
       border: Border.all(color: cardBorder, width: 1),
-      boxShadow: [
-        BoxShadow(
-          color: Colors.black.withOpacity(0.08),
-          blurRadius: 12,
-          offset: const Offset(0, 4),
-        ),
-      ],
-    );
-  }
-
-  // Button gradient decoration
-  static BoxDecoration get buttonGradient {
-    return const BoxDecoration(
-      gradient: LinearGradient(
-        begin: Alignment.topLeft,
-        end: Alignment.bottomRight,
-        colors: [primaryColor, secondaryColor],
-      ),
-      borderRadius: BorderRadius.all(Radius.circular(25)),
     );
   }
 }

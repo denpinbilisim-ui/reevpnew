@@ -1,0 +1,135 @@
+{% extends "base.html" %}
+
+{% block title %}Mağaza Siparişleri - Admin Panel{% endblock %}
+
+{% block content %}
+{% set badge = {'pending_payment': 'secondary', 'failed': 'danger', 'paid': 'warning text-dark', 'preparing': 'info text-dark', 'shipped': 'primary', 'delivered': 'success', 'cancelled': 'dark'} %}
+<div class="container mt-4">
+    <div class="d-flex justify-content-between align-items-center mb-3">
+        <h4 class="mb-0"><i class="fas fa-receipt"></i> Mağaza Siparişleri</h4>
+        <a href="{{ url_for('admin_shop') }}" class="btn btn-outline-secondary btn-sm"><i class="fas fa-box"></i> Ürünler</a>
+    </div>
+
+    <ul class="nav nav-pills mb-3">
+        {% for key, label in [('active', 'Açık Siparişler'), ('paid', 'Yeni (Ödendi)'), ('preparing', 'Hazırlanıyor'), ('shipped', 'Kargoda'), ('delivered', 'Teslim Edildi'), ('cancelled', 'İptal'), ('unpaid', 'Ödenmeyenler'), ('all', 'Tümü')] %}
+        <li class="nav-item">
+            <a class="nav-link {{ 'active' if status == key }}" href="{{ url_for('admin_shop_orders', status=key) }}">{{ label }}</a>
+        </li>
+        {% endfor %}
+    </ul>
+
+    {% if orders_page.items %}
+        {% for o in orders_page.items %}
+        <div class="card mb-3">
+            <div class="card-header d-flex justify-content-between align-items-center">
+                <span>
+                    <strong>#{{ o.id }}</strong>
+                    <span class="badge bg-{{ badge.get(o.status, 'secondary') }} ms-1">{{ o.status_label }}</span>
+                    {% if o.is_test %}<span class="badge bg-light text-dark border ms-1">TEST</span>{% endif %}
+                </span>
+                <small class="text-muted">
+                    <i class="fas fa-calendar"></i> {{ o.created_at.strftime('%d.%m.%Y %H:%M') }}
+                    | <strong>{{ '%.2f'|format(o.total_amount) }} TL</strong>
+                </small>
+            </div>
+            <div class="card-body">
+                <div class="row">
+                    <div class="col-md-4 mb-3">
+                        <h6>Ürünler</h6>
+                        <ul class="list-unstyled mb-0">
+                            {% for i in o.items %}
+                            <li>{{ i.quantity }} x {{ i.product_name }} <small class="text-muted">({{ '%.2f'|format(i.unit_price) }} TL)</small></li>
+                            {% endfor %}
+                        </ul>
+                    </div>
+                    <div class="col-md-4 mb-3">
+                        <h6>Teslimat</h6>
+                        <div>{{ o.recipient_name }} - {{ o.phone }}</div>
+                        {% if o.contact_email %}<div>{{ o.contact_email }}</div>{% endif %}
+                        {% if o.tc_kimlik_no %}<div>TC Kimlik No: {{ o.tc_kimlik_no }}</div>{% endif %}
+                        <div>{{ o.address }}</div>
+                        <div>{% if o.neighborhood %}{{ o.neighborhood }} Mah. / {% endif %}{{ o.district }} / {{ o.city }}</div>
+                        {% if o.note %}<div class="text-muted"><i class="fas fa-sticky-note"></i> {{ o.note }}</div>{% endif %}
+                        <small class="text-muted">Üye: {{ o.user.name }} ({{ o.user.email }})</small>
+                        <hr class="my-2">
+                        <h6>Fatura Bilgileri</h6>
+                        <small>
+                            <div><i class="fas fa-file-invoice"></i> Fatura: 
+                                {% if o.wants_invoice %}<span class="text-success">✓ İstiyor</span>
+                                {% else %}<span class="text-muted">✗ İstemiyor</span>{% endif %}
+                            </div>
+                            {% if o.wants_invoice and o.invoice_company_name %}
+                            <div><strong>Firma:</strong> {{ o.invoice_company_name }}</div>
+                            {% endif %}
+                            {% if o.wants_invoice and o.invoice_tax_office %}
+                            <div><strong>Vergi Dairesi:</strong> {{ o.invoice_tax_office }}</div>
+                            {% endif %}
+                            {% if o.wants_invoice and o.invoice_tax_number %}
+                            <div><strong>Vergi No:</strong> {{ o.invoice_tax_number }}</div>
+                            {% endif %}
+                            {% if o.wants_invoice and o.invoice_tax_id %}
+                            <div><strong>Vergi Kimlik No:</strong> {{ o.invoice_tax_id }}</div>
+                            {% endif %}
+                        </small>
+                        <hr class="my-2">
+                        <h6>Sözleşme Onayları</h6>
+                        <small>
+                            <div><i class="fas fa-file-contract"></i> Mesafeli Satış: 
+                                {% if o.accepted_distance_sales %}<span class="text-success">✓ Kabul Edildi</span>
+                                {% else %}<span class="text-danger">✗ Kabul Edilmedi</span>{% endif %}
+                            </div>
+                            <div><i class="fas fa-undo"></i> İptal/İade: 
+                                {% if o.accepted_pre_info %}<span class="text-success">✓ Kabul Edildi</span>
+                                {% else %}<span class="text-danger">✗ Kabul Edilmedi</span>{% endif %}
+                            </div>
+                            {% if o.contract_accepted_at %}
+                            <div class="text-muted">Tarih: {{ o.contract_accepted_at.strftime('%d.%m.%Y %H:%M') }}</div>
+                            {% endif %}
+                        </small>
+                    </div>
+                    <div class="col-md-4">
+                        {% if o.status in admin_statuses %}
+                        <form method="POST" action="{{ url_for('admin_shop_order_update', order_id=o.id) }}">
+                            <div class="mb-2">
+                                <select class="form-select form-select-sm" name="status">
+                                    {% for s in admin_statuses %}
+                                    <option value="{{ s }}" {{ 'selected' if o.status == s }}>{{ statuses[s] }}</option>
+                                    {% endfor %}
+                                </select>
+                            </div>
+                            <div class="mb-2">
+                                <input type="text" class="form-control form-control-sm" name="tracking_company" maxlength="60"
+                                       placeholder="Kargo firması" value="{{ o.tracking_company or '' }}">
+                            </div>
+                            <div class="mb-2">
+                                <input type="text" class="form-control form-control-sm" name="tracking_number" maxlength="60"
+                                       placeholder="Kargo takip no" value="{{ o.tracking_number or '' }}">
+                            </div>
+                            <button type="submit" class="btn btn-sm btn-primary w-100">Güncelle</button>
+                            <div class="form-text">İptalde stok iade edilir; para iadesi PayTR panelinden yapılmalıdır.</div>
+                        </form>
+                        {% elif o.failed_reason %}
+                        <small class="text-danger">{{ o.failed_reason }}</small>
+                        {% endif %}
+                    </div>
+                </div>
+            </div>
+        </div>
+        {% endfor %}
+
+        {% if orders_page.pages > 1 %}
+        <nav>
+            <ul class="pagination justify-content-center">
+                {% for p in range(1, orders_page.pages + 1) %}
+                <li class="page-item {{ 'active' if p == orders_page.page }}">
+                    <a class="page-link" href="{{ url_for('admin_shop_orders', status=status, page=p) }}">{{ p }}</a>
+                </li>
+                {% endfor %}
+            </ul>
+        </nav>
+        {% endif %}
+    {% else %}
+        <p class="text-muted text-center py-5">Bu filtrede sipariş yok.</p>
+    {% endif %}
+</div>
+{% endblock %}

@@ -31,6 +31,13 @@
                                     <div class="card-body d-flex flex-column">
                                         <h5 class="card-title text-primary">{{ campaign.title }}</h5>
                                         <p class="card-text">{{ campaign.description }}</p>
+                                        {% if campaign.min_purchase_amount %}
+                                        <p class="card-text">
+                                            <small class="text-muted">
+                                                <i class="fas fa-shopping-basket"></i> {{ '%g'|format(campaign.min_purchase_amount) }} TL ve üzeri alışverişlerde geçerlidir
+                                            </small>
+                                        </p>
+                                        {% endif %}
                                         
                                       
                                         <div class="mt-auto">
@@ -50,9 +57,15 @@
                                             </div>
                                             
                                             <div class="text-center mt-3">
+                                                {% if campaign.is_upcoming() %}
+                                                <span class="badge bg-info">
+                                                    <i class="fas fa-clock"></i> {{ _('Coming Soon') }}
+                                                </span>
+                                                {% else %}
                                                 <span class="badge bg-success">
                                                     <i class="fas fa-check-circle"></i> {{ _('Active Campaign') }}
                                                 </span>
+                                                {% endif %}
                                                 {% if campaign.branches %}
                                                 <div class="mt-2">
                                                     <small class="text-muted">
@@ -63,12 +76,19 @@
                                                     </small>
                                                 </div>
                                                 {% endif %}
-                                                
+
                                                 <!-- Kampanya QR Kod Oluşturma Butonu -->
-                                                {% if campaign.qr_enabled and campaign.can_be_used_by_customer(current_user.id) %}
+                                                {% if campaign.is_upcoming() %}
                                                 <div class="mt-3">
-                                                    <button class="btn btn-warning btn-sm w-100" 
-                                                            data-campaign-id="{{ campaign.id }}" 
+                                                    <button class="btn btn-outline-warning btn-sm w-100"
+                                                            onclick="showUpcomingCampaignWarning('{{ campaign.start_date.strftime('%d.%m.%Y %H:%M') }}')">
+                                                        <i class="fas fa-qrcode"></i> Kampanya QR Oluştur
+                                                    </button>
+                                                </div>
+                                                {% elif campaign.qr_enabled and campaign.can_be_used_by_customer(current_user.id) %}
+                                                <div class="mt-3">
+                                                    <button class="btn btn-warning btn-sm w-100"
+                                                            data-campaign-id="{{ campaign.id }}"
                                                             data-campaign-title="{{ campaign.title }}"
                                                             data-campaign-index="{{ loop.index0 }}"
                                                             onclick="showProductSelectionModal(this)">
@@ -145,6 +165,13 @@ console.log('Campaigns data loaded:', window.campaignsData);
 // Kampanya QR Kod Oluşturma Modal
 let campaignQRModal;
 let productSelectionModal;
+let upcomingCampaignModal;
+
+// Yaklaşan kampanya uyarısını göster
+function showUpcomingCampaignWarning(startDate) {
+    document.getElementById('upcomingCampaignDate').textContent = startDate;
+    upcomingCampaignModal.show();
+}
 
 // Modal HTML'lerini sayfaya ekle
 document.addEventListener('DOMContentLoaded', function() {
@@ -206,11 +233,37 @@ document.addEventListener('DOMContentLoaded', function() {
         </div>
     `;
     
+    // Yaklaşan Kampanya Uyarı Modal'ı
+    const upcomingCampaignModalHTML = `
+        <div class="modal fade" id="upcomingCampaignModal" tabindex="-1" aria-hidden="true">
+            <div class="modal-dialog modal-dialog-centered">
+                <div class="modal-content">
+                    <div class="modal-header bg-info text-white">
+                        <h5 class="modal-title">
+                            <i class="fas fa-clock"></i> Kampanya Yakında Başlıyor
+                        </h5>
+                        <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button>
+                    </div>
+                    <div class="modal-body text-center">
+                        <i class="fas fa-hourglass-half fa-3x text-info mb-3"></i>
+                        <p>Bu kampanya <strong id="upcomingCampaignDate"></strong> tarihinde geçerli olacaktır.</p>
+                        <p class="text-muted mb-0">Başlangıç tarihinden sonra QR kod oluşturabilirsiniz.</p>
+                    </div>
+                    <div class="modal-footer">
+                        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Tamam</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    `;
+
     document.body.insertAdjacentHTML('beforeend', productSelectionModalHTML);
     document.body.insertAdjacentHTML('beforeend', campaignQRModalHTML);
-    
+    document.body.insertAdjacentHTML('beforeend', upcomingCampaignModalHTML);
+
     productSelectionModal = new bootstrap.Modal(document.getElementById('productSelectionModal'));
     campaignQRModal = new bootstrap.Modal(document.getElementById('campaignQRModal'));
+    upcomingCampaignModal = new bootstrap.Modal(document.getElementById('upcomingCampaignModal'));
 });
 
 // Global değişkenler
@@ -255,7 +308,8 @@ function showProductSelectionModal(button) {
     
     campaignProducts.forEach((product, index) => {
         const productId = product.source === 'existing_product' ? product.id : `manual_${product.id}`;
-        const discountBadge = product.discount > 0 ? 
+        const isFree = product.discount_type === 'free';
+        const discountBadge = isFree ? `<span class="badge bg-danger ms-1">Ücretsiz</span>` : product.discount > 0 ? 
             (product.discount_type === 'percentage' ? 
                 `<span class="badge bg-danger ms-1">-%${product.discount}%</span>` :
                 `<span class="badge bg-danger ms-1">-${product.discount}p</span>`) : '';
@@ -278,7 +332,7 @@ function showProductSelectionModal(button) {
                                 <h6 class="mb-1">${product.name}</h6>
                                 <small class="text-muted">${product.category}</small>
                                 <div class="mt-1">
-                                    ${product.discount > 0 ? 
+                                    ${isFree || product.discount > 0 ? 
                                         `<small class="text-decoration-line-through text-muted">${product.original_points}p</small>
                                          <strong class="text-success ms-1">${product.discounted_points}p</strong>
                                          ${discountBadge}` :

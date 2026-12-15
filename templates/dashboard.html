@@ -367,12 +367,19 @@ function createMyQR() {
                 user_id: "{{ current_user.id }}"
             };
             localStorage.setItem('activeQR_{{ current_user.id }}', JSON.stringify(qrData));
-            
+
+            // Bu QR oluşturulmadan önceki geçmiş kullanımların "yeni kazanım" olarak
+            // algılanmaması için kontrol zamanını şimdi olarak ayarla
+            localStorage.setItem('lastQRCheck', qrData.created_at.toString());
+
             // QR kodu göster
             showQRCode(data.code, data.qr_image);
             
             // 5 dakikalık geri sayım başlat
             startQRCountdown();
+            
+            // QR aktifken kullanım kontrolü başlat
+            startQRUsagePolling();
             
             // Kalan QR sayısını göster
             if (data.remaining_qrs !== undefined) {
@@ -426,6 +433,9 @@ function startQRCountdown() {
             // localStorage'dan temizle
             localStorage.removeItem('activeQR_{{ current_user.id }}');
             
+            // QR süresi dolduğunda kontrolü durdur
+            stopQRUsagePolling();
+            
             // Bilgilendirme mesajı göster
             alert('QR kodunuzun süresi doldu. Yeni bir QR kod oluşturabilirsiniz.');
             if (countdownBadge) countdownBadge.style.display = 'none';
@@ -471,6 +481,9 @@ function checkActiveQR() {
         // Kalan süreyi hesapla ve geri sayımı başlat
         const remainingTime = Math.floor((qrData.expires_at - now) / 1000);
         startQRCountdownWithTime(remainingTime);
+        
+        // Sayfa yeniden yüklendiğinde hala aktif QR varsa kontrolü başlat
+        startQRUsagePolling();
     }
 }
 
@@ -500,6 +513,9 @@ function startQRCountdownWithTime(initialTime) {
             // localStorage'dan temizle
             localStorage.removeItem('activeQR_{{ current_user.id }}');
             
+            // QR süresi dolduğunda kontrolü durdur
+            stopQRUsagePolling();
+            
             // Bilgilendirme mesajı göster
             alert('QR kodunuzun süresi doldu. Yeni bir QR kod oluşturabilirsiniz.');
         } else if (timeLeft <= 60) {
@@ -520,9 +536,33 @@ function startQRCountdownWithTime(initialTime) {
     countdownInterval = setInterval(updateCountdown, 1000);
 }
 
+// QR kod kullanım kontrolü yalnızca aktif QR varken çalışır (gereksiz sunucu yükünü önlemek için)
+let qrUsagePollInterval = null;
+
+function startQRUsagePolling() {
+    if (qrUsagePollInterval) {
+        return; // zaten çalışıyor
+    }
+    // İlk kontrolü hemen yap
+    checkQRUsageNotification();
+    // Her 3 saniyede bir kontrol et (yalnızca aktif QR varken)
+    qrUsagePollInterval = setInterval(checkQRUsageNotification, 3000);
+}
+
+function stopQRUsagePolling() {
+    if (qrUsagePollInterval) {
+        clearInterval(qrUsagePollInterval);
+        qrUsagePollInterval = null;
+    }
+}
+
 // QR kod kullanıldığında bildirim kontrolü
 function checkQRUsageNotification() {
-    const lastCheck = localStorage.getItem('lastQRCheck') || '0';
+    // lastQRCheck hiç ayarlanmamışsa (örn. localStorage temizlendi/farklı cihaz),
+    // güvenli taban olarak "şimdi" kullan - geçmiş QR kullanımlarını asla "yeni" sayma
+    const lastCheck = localStorage.getItem('lastQRCheck') || Date.now().toString();
+    // Bu pollun kontrol zamanını, isteği göndermeden önce sabitle
+    const checkTime = Date.now().toString();
     
     fetch('/check_qr_usage', {
         method: 'POST',
@@ -536,19 +576,23 @@ function checkQRUsageNotification() {
     })
     .then(response => response.json())
     .then(data => {
-        if (data.success && data.new_points > 0) {
-            // Tebrikler mesajı göster
-            showPointsEarnedNotification(data.new_points);
-            
-            // Son kontrol zamanını güncelle
-            localStorage.setItem('lastQRCheck', Date.now().toString());
-            
-            // QR kodunu gizle (kullanıldıysa)
-            if (data.qr_used) {
-                document.getElementById('my-qr-result').style.display = 'none';
-                localStorage.removeItem('activeQR_{{ current_user.id }}');
-                if (countdownInterval) {
-                    clearInterval(countdownInterval);
+        if (data.success) {
+            // Sonraki kontroller için her durumda tabanı ilerlet (yalnızca puan kazanıldığında değil)
+            localStorage.setItem('lastQRCheck', checkTime);
+
+            if (data.new_points > 0) {
+                // Tebrikler mesajı göster
+                showPointsEarnedNotification(data.new_points);
+
+                // QR kodunu gizle (kullanıldıysa)
+                if (data.qr_used) {
+                    document.getElementById('my-qr-result').style.display = 'none';
+                    localStorage.removeItem('activeQR_{{ current_user.id }}');
+                    if (countdownInterval) {
+                        clearInterval(countdownInterval);
+                    }
+                    // QR kullanıldı, artık kontrolü durdur
+                    stopQRUsagePolling();
                 }
             }
         }
@@ -599,15 +643,9 @@ function showPointsEarnedNotification(points) {
     } catch(e) {}
 }
 
-// Sayfa yüklendiğinde aktif QR kodunu kontrol et
+// Sayfa yüklendiğinde aktif QR kodunu kontrol et (varsa polling checkActiveQR içinde başlatılır)
 document.addEventListener('DOMContentLoaded', function() {
     checkActiveQR();
-    
-    // İlk kontrol
-    checkQRUsageNotification();
-    
-    // Her 3 saniyede bir QR kullanım kontrolü yap
-    setInterval(checkQRUsageNotification, 3000);
 });
 
 </script>

@@ -70,8 +70,8 @@
 		<string>remote-notification</string>
 	</array>
 	
-	<!-- Firebase -->
+	<!-- Firebase method swizzling (FCM push notifications için gerekli) -->
 	<key>FirebaseAppDelegateProxyEnabled</key>
-	<false/>
+	<true/>
 </dict>
 </plist>

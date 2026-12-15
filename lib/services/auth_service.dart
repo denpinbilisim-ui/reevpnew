@@ -1,38 +1,54 @@
 import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'dart:convert';
 import 'api_service.dart';
+import 'notification_service.dart';
 import '../utils/app_constants.dart';
 
 class AuthService extends ChangeNotifier {
   bool _isAuthenticated = false;
+  bool _isReady = false;
   Map<String, dynamic>? _user;
   String? _token;
-  
+
   bool get isAuthenticated => _isAuthenticated;
+  bool get isReady => _isReady;
   Map<String, dynamic>? get user => _user;
   String? get token => _token;
-  
+
   final ApiService _apiService = ApiService();
-  
+
   AuthService() {
     _loadAuthData();
   }
-  
+
   // Load saved authentication data
   Future<void> _loadAuthData() async {
     try {
       final prefs = await SharedPreferences.getInstance();
       _token = prefs.getString(AppConstants.tokenKey);
       final userData = prefs.getString(AppConstants.userKey);
-      
+
       if (_token != null && userData != null) {
         _user = json.decode(userData);
         _isAuthenticated = true;
-        notifyListeners();
+        _registerPushToken();
       }
     } catch (e) {
       print('Error loading auth data: $e');
+    } finally {
+      _isReady = true;
+      notifyListeners();
+    }
+  }
+
+  // FCM device token'ını backend'e kaydet (bildirimler için)
+  void _registerPushToken() {
+    final id = _user?['id'];
+    final userId = id is int ? id : int.tryParse('$id');
+    if (userId != null) {
+      NotificationService.registerTokenForUser(userId);
     }
   }
   
@@ -52,32 +68,46 @@ class AuthService extends ChangeNotifier {
   }
   
   // Login
-  Future<bool> login(String email, String password) async {
+  // Dönüş: {'success': bool, 'error': String?, 'needsVerification': bool, 'userId': int?, 'email': String?}
+  Future<Map<String, dynamic>> login(String email, String password) async {
     try {
-      final response = await _apiService.post(
-        AppConstants.loginEndpoint,
-        data: {
+      final response = await http.post(
+        Uri.parse('${AppConstants.baseUrl}${AppConstants.loginEndpoint}'),
+        headers: {'Content-Type': 'application/json; charset=utf-8'},
+        body: utf8.encode(json.encode({
           'email': email,
           'password': password,
-        },
+        })),
       );
-      
-      if (response['success'] == true) {
-        _token = response['token'];
-        _user = response['user'];
+
+      final dynamic decoded = json.decode(utf8.decode(response.bodyBytes));
+      final Map<String, dynamic> data =
+          decoded is Map<String, dynamic> ? decoded : <String, dynamic>{};
+
+      if (data['success'] == true) {
+        _token = data['token'];
+        _user = data['user'];
         _isAuthenticated = true;
-        
+
         print('Login successful - User ID: ${_user?['id']}');
         print('User data: $_user');
-        
+
         await _saveAuthData();
         notifyListeners();
-        return true;
+        _registerPushToken();
+        return {'success': true};
       }
-      return false;
+
+      return {
+        'success': false,
+        'error': data['error'],
+        'needsVerification': data['needs_verification'] == true,
+        'userId': data['user_id'],
+        'email': data['email'] ?? email,
+      };
     } catch (e) {
       print('Login error: $e');
-      return false;
+      return {'success': false, 'error': null, 'needsVerification': false};
     }
   }
   
@@ -132,6 +162,7 @@ class AuthService extends ChangeNotifier {
         
         await _saveAuthData();
         notifyListeners();
+        _registerPushToken();
         return true;
       }
       return false;

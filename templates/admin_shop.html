@@ -1,0 +1,261 @@
+{% extends "base.html" %}
+
+{% block title %}Mağaza Yönetimi - Admin Panel{% endblock %}
+
+{% block content %}
+<div class="container mt-4">
+    <div class="d-flex justify-content-between align-items-center mb-3">
+        <h4 class="mb-0"><i class="fas fa-shopping-cart"></i> Mağaza Ürünleri</h4>
+        <div>
+            <a href="{{ url_for('admin') }}" class="btn btn-outline-secondary btn-sm"><i class="fas fa-arrow-left"></i> Admin Paneli</a>
+            <a href="{{ url_for('admin_shop_orders') }}" class="btn btn-primary btn-sm">
+                <i class="fas fa-receipt"></i> Siparişler
+                {% if new_order_count %}<span class="badge bg-danger">{{ new_order_count }} yeni</span>{% endif %}
+            </a>
+        </div>
+    </div>
+
+    {% if not paytr_ready %}
+    <div class="alert alert-warning">
+        <i class="fas fa-exclamation-triangle"></i>
+        PayTR bilgileri tanımlı değil; müşteriler ödeme yapamaz. Sunucudaki <code>.env</code> dosyasına
+        <code>PAYTR_MERCHANT_ID</code>, <code>PAYTR_MERCHANT_KEY</code> ve <code>PAYTR_MERCHANT_SALT</code> değerlerini ekleyin,
+        PayTR panelinde Bildirim URL olarak <code>{{ url_for('paytr_callback', _external=True) }}</code> adresini girin.
+    </div>
+    {% elif paytr_test_mode %}
+    <div class="alert alert-info">
+        <i class="fas fa-flask"></i> PayTR <strong>test modunda</strong> (<code>PAYTR_TEST_MODE=1</code>). Gerçek tahsilat yapılmaz.
+    </div>
+    {% endif %}
+
+    <!-- Sözleşme Metinleri -->
+    <div class="card mb-4">
+        <div class="card-header bg-dark text-white">
+            <h5><i class="fas fa-file-contract"></i> Sözleşme Metinleri</h5>
+        </div>
+        <div class="card-body">
+            <form method="POST" action="{{ url_for('admin_shop') }}">
+                <input type="hidden" name="action" value="save_contracts">
+                <div class="mb-3">
+                    <label class="form-label">Mesafeli Satış Sözleşmesi</label>
+                    <textarea class="form-control" name="distance_sales_contract" rows="8" placeholder="Mesafeli satış sözleşmesi metnini buraya girin...">{{ distance_sales_contract or '' }}</textarea>
+                    <div class="form-text">Müşteriler ödeme öncesi bu sözleşmeyi okuyup onaylayacaktır.</div>
+                </div>
+                <div class="mb-3">
+                    <label class="form-label">İptal ve İade Koşulları</label>
+                    <textarea class="form-control" name="cancellation_refund_policy" rows="8" placeholder="İptal ve iade koşulları metnini buraya girin...">{{ cancellation_refund_policy or '' }}</textarea>
+                    <div class="form-text">Müşteriler ödeme öncesi bu koşulları okuyup onaylayacaktır.</div>
+                </div>
+                <button type="submit" class="btn btn-primary">
+                    <i class="fas fa-save"></i> Sözleşmeleri Kaydet
+                </button>
+            </form>
+        </div>
+    </div>
+
+    <!-- Sipariş Bildirim E-postası Ayarı -->
+    <div class="card mb-4">
+        <div class="card-header bg-info text-white">
+            <h5><i class="fas fa-envelope"></i> Sipariş Bildirim E-postası</h5>
+        </div>
+        <div class="card-body">
+            <form method="POST" action="{{ url_for('admin_shop') }}" class="row g-3 align-items-end">
+                <div class="col-md-8">
+                    <label class="form-label">Bildirim Alınacak E-posta Adresleri</label>
+                    <input type="text" class="form-control" name="shop_admin_email" 
+                           value="{{ shop_admin_email or '' }}" placeholder="ornek1@email.com, ornek2@email.com" required>
+                    <div class="form-text">Ödeme alınan her sipariş için bu adreslere detaylı bildirim gönderilir. Birden fazla adres için virgülle ayırın.</div>
+                </div>
+                <div class="col-md-4">
+                    <button type="submit" class="btn btn-primary w-100">
+                        <i class="fas fa-save"></i> Kaydet
+                    </button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <div class="row">
+        <div class="col-md-5">
+            <div class="card mb-4">
+                <div class="card-header bg-dark text-white">
+                    <h5><i class="fas fa-plus"></i> Yeni Ürün</h5>
+                </div>
+                <div class="card-body">
+                    <form method="POST" action="{{ url_for('admin_shop') }}" enctype="multipart/form-data">
+                        <div class="mb-3">
+                            <label class="form-label">Ürün Adı</label>
+                            <input type="text" class="form-control" name="name" maxlength="200" required
+                                   placeholder="Örn: Filtre Kahve 250 gr">
+                        </div>
+                        <div class="mb-3">
+                            <label class="form-label">Açıklama (opsiyonel)</label>
+                            <textarea class="form-control" name="description" rows="3"></textarea>
+                        </div>
+                        <div class="row">
+                            <div class="col-6 mb-3">
+                                <label class="form-label">Fiyat (TL)</label>
+                                <input type="number" class="form-control" name="price" min="0.01" step="0.01" required>
+                            </div>
+                            <div class="col-6 mb-3">
+                                <label class="form-label">Stok</label>
+                                <input type="number" class="form-control" name="stock" min="0" step="1" placeholder="Sınırsız">
+                                <div class="form-text">Boş bırakılırsa sınırsız.</div>
+                            </div>
+                        </div>
+                        <div class="mb-3">
+                            <label class="form-label">Görsel (opsiyonel)</label>
+                            <input type="file" class="form-control" name="image" accept="image/*">
+                            <div class="form-text">PNG, JPG veya GIF. Önerilen: kare, 800x800px</div>
+                        </div>
+                        <div class="mb-3">
+                            <label class="form-label">Sıra</label>
+                            <input type="number" class="form-control" name="sort_order" value="0" step="1">
+                            <div class="form-text">Küçük numara önce listelenir.</div>
+                        </div>
+                        <div class="mb-3 form-check">
+                            <input type="checkbox" class="form-check-input" name="is_active" id="isActive" checked>
+                            <label class="form-check-label" for="isActive">Satışta</label>
+                        </div>
+                        <button type="submit" class="btn btn-primary w-100">
+                            <i class="fas fa-plus"></i> Ürün Ekle
+                        </button>
+                    </form>
+                </div>
+            </div>
+        </div>
+
+        <div class="col-md-7">
+            <div class="card">
+                <div class="card-header bg-secondary text-white">
+                    <h5><i class="fas fa-list"></i> Mevcut Ürünler</h5>
+                </div>
+                <div class="card-body">
+                    {% if products %}
+                        {% for p in products %}
+                        <div class="border rounded p-3 mb-3">
+                            <div class="d-flex align-items-start">
+                                {% if p.image_filename %}
+                                <img src="{{ url_for('static', filename='uploads/' + p.image_filename) }}" alt=""
+                                     class="rounded me-3" style="width: 64px; height: 64px; object-fit: cover;">
+                                {% endif %}
+                                <div class="flex-grow-1">
+                                    <h6 class="mb-1">
+                                        {% if p.is_active %}
+                                            <span class="badge bg-success me-1">Satışta</span>
+                                        {% else %}
+                                            <span class="badge bg-secondary me-1">Pasif</span>
+                                        {% endif %}
+                                        {{ p.name }}
+                                    </h6>
+                                    {% if p.description %}
+                                    <p class="text-muted mb-1" style="font-size: 0.9rem;">{{ p.description[:120] }}{% if p.description|length > 120 %}...{% endif %}</p>
+                                    {% endif %}
+                                    <small class="text-muted">
+                                        <strong>{{ '%.2f'|format(p.price) }} TL</strong>
+                                        | Stok:
+                                        {% if p.stock is none %}Sınırsız
+                                        {% elif p.stock == 0 %}<span class="text-danger">Tükendi</span>
+                                        {% else %}{{ p.stock }}{% endif %}
+                                        | Sıra: {{ p.sort_order or 0 }}
+                                    </small>
+                                </div>
+                                <div class="ms-2 text-nowrap">
+                                    <button class="btn btn-sm btn-outline-primary" data-bs-toggle="modal" data-bs-target="#editModal{{ p.id }}">
+                                        <i class="fas fa-edit"></i>
+                                    </button>
+                                    <button class="btn btn-sm btn-outline-{{ 'warning' if p.is_active else 'success' }}"
+                                            onclick="shopAction({{ p.id }}, 'toggle')">
+                                        <i class="fas fa-{{ 'pause' if p.is_active else 'play' }}"></i>
+                                    </button>
+                                    <button class="btn btn-sm btn-outline-danger"
+                                            onclick="shopAction({{ p.id }}, 'delete', {{ p.name|tojson|forceescape }})">
+                                        <i class="fas fa-trash"></i>
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+                        {% endfor %}
+                    {% else %}
+                        <p class="text-muted text-center">Henüz ürün eklenmemiş.</p>
+                    {% endif %}
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Ürün düzenleme modalları kasıtlı olarak .card dışında: .card'daki backdrop-filter
+     (cam efekti) yeni bir CSS stacking context oluşturup modalı karanlık arka planın
+     altında hapsediyor, bu da modal içinde hiçbir alana tıklanamamasına sebep oluyordu. -->
+{% for p in products %}
+<div class="modal fade" id="editModal{{ p.id }}" tabindex="-1">
+    <div class="modal-dialog modal-dialog-scrollable">
+        <form class="modal-content" method="POST" enctype="multipart/form-data"
+              action="{{ url_for('admin_shop_product_update', product_id=p.id) }}">
+            <div class="modal-header">
+                <h5 class="modal-title">Ürünü Düzenle</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body">
+                <div class="mb-3">
+                    <label class="form-label">Ürün Adı</label>
+                    <input type="text" class="form-control" name="name" maxlength="200" required value="{{ p.name }}">
+                </div>
+                <div class="mb-3">
+                    <label class="form-label">Açıklama</label>
+                    <textarea class="form-control" name="description" rows="3">{{ p.description or '' }}</textarea>
+                </div>
+                <div class="row">
+                    <div class="col-6 mb-3">
+                        <label class="form-label">Fiyat (TL)</label>
+                        <input type="number" class="form-control" name="price" min="0.01" step="0.01" required value="{{ '%.2f'|format(p.price) }}">
+                    </div>
+                    <div class="col-6 mb-3">
+                        <label class="form-label">Stok</label>
+                        <input type="number" class="form-control" name="stock" min="0" step="1" placeholder="Sınırsız" value="{{ p.stock if p.stock is not none else '' }}">
+                    </div>
+                </div>
+                <div class="mb-3">
+                    <label class="form-label">Görseli Değiştir</label>
+                    <input type="file" class="form-control" name="image" accept="image/*">
+                </div>
+                <div class="mb-3">
+                    <label class="form-label">Sıra</label>
+                    <input type="number" class="form-control" name="sort_order" step="1" value="{{ p.sort_order or 0 }}">
+                </div>
+                <div class="form-check">
+                    <input type="checkbox" class="form-check-input" name="is_active" id="isActive{{ p.id }}" {% if p.is_active %}checked{% endif %}>
+                    <label class="form-check-label" for="isActive{{ p.id }}">Satışta</label>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">İptal</button>
+                <button type="submit" class="btn btn-primary">Kaydet</button>
+            </div>
+        </form>
+    </div>
+</div>
+{% endfor %}
+{% endblock %}
+
+{% block scripts %}
+<script>
+function shopAction(id, action, name) {
+    if (action === 'delete' && !confirm('"' + name + '" ürünü silinsin mi?')) return;
+    fetch('/admin/shop/products/' + id + '/' + action, {
+        method: 'POST',
+        credentials: 'same-origin'
+    })
+    .then(r => r.json())
+    .then(data => {
+        if (data.success) {
+            location.reload();
+        } else {
+            alert('Hata: ' + data.error);
+        }
+    })
+    .catch(() => alert('Bağlantı hatası'));
+}
+</script>
+{% endblock %}
