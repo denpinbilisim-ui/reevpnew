@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "70671652769",
+    "project_id": "reevpoints",
+    "storage_bucket": "reevpoints.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:70671652769:android:97020d3a3659fc7ed91de0",
+        "android_client_info": {
+          "package_name": "com.reev.points"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDm3mWlFdcsGPgmPkV24F0LKKuWqAfwRD0"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
