@@ -120,12 +120,10 @@ class _LoginScreenState extends State<LoginScreen> {
     if (_loginBgUrl != null && _loginBgType == 'image') {
       return _ImageBackground(url: _loginBgUrl!, child: child);
     }
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        const Positioned.fill(child: _GradientFallback()),
-        child,
-      ],
+    return VideoBackground(
+      assetPath: 'assets/videos/login_bg.mp4',
+      fallback: const _GradientFallback(),
+      child: child,
     );
   }
 
@@ -173,10 +171,17 @@ class _LoginScreenState extends State<LoginScreen> {
           ),
         );
       } else if (mounted) {
+        // Hesap kilitlendiyse sunucunun Türkçe mesajını (kalan süre dahil) göster
+        final serverError = result['error']?.toString();
+        final showServerError = result['locked'] == true &&
+            serverError != null &&
+            serverError.isNotEmpty;
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(LocaleService.translate(
-                'Giriş başarısız. E-posta ve şifrenizi kontrol edin.')),
+            content: Text(showServerError
+                ? serverError
+                : LocaleService.translate(
+                    'Giriş başarısız. E-posta ve şifrenizi kontrol edin.')),
             backgroundColor: Colors.red,
           ),
         );

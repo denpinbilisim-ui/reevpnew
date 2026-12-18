@@ -8,6 +8,7 @@ import '../widgets/app_bottom_nav.dart';
 import '../widgets/qr_fab.dart';
 import '../utils/app_constants.dart';
 import '../widgets/custom_button.dart';
+import 'support_screen.dart';
 
 class ProfileScreen extends StatefulWidget {
   const ProfileScreen({super.key});
@@ -276,7 +277,19 @@ class _ProfileScreenState extends State<ProfileScreen> {
                           _showMessages();
                         },
                       ),
-                      
+
+                      _buildMenuItem(
+                        icon: Icons.support_agent,
+                        title: 'Destek',
+                        onTap: () {
+                          Navigator.of(context).push(
+                            MaterialPageRoute(
+                              builder: (_) => const SupportScreen(),
+                            ),
+                          );
+                        },
+                      ),
+
                       _buildMenuItem(
                         icon: Icons.lock,
                         title: 'Şifre Değiştir',
@@ -782,11 +795,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(context.t('Versiyon: {version}', {'version': '1.1.9'})),
+            Text(context.t('Versiyon: {version}', {'version': '1.4.0'})),
             const SizedBox(height: 8),
             Text(context.t('REEV Coffee sadakat programı mobil uygulaması')),
             const SizedBox(height: 16),
-            const Text('© 2024 REEV Coffee'),
+            const Text('© 2022 REEV Coffee'),
           ],
         ),
         actions: [

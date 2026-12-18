@@ -91,6 +91,18 @@ coverage/
 .env.local
 .env.production
 
+# Signing / local machine config (secrets)
+android/key.properties
+android/local.properties
+*.jks
+
+# Local junk / build artifacts
+**/build/reports/
+*.rar
+*.db
+*.db.bak
+reevpoints.tr/
+
 # API Keys
 **/lib/config/api_keys.dart
 *.p8
@@ -107,12 +119,3 @@ __pycache__/
 
 # IDE
 .idea/
-
-_tmp_*.py
-
-# Android build artifacts
-/android/build/
-/android/app/build/
-
-# DB backups
-*.bak

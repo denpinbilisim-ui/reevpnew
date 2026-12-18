@@ -144,6 +144,8 @@ class User(UserMixin, db.Model):
     verification_code = db.Column(db.String(6))
     verification_attempts = db.Column(db.Integer, default=0)
     verification_expires_at = db.Column(db.DateTime, nullable=True)
+    failed_login_attempts = db.Column(db.Integer, default=0)
+    login_locked_until = db.Column(db.DateTime, nullable=True)
     auth_token = db.Column(db.String(100), unique=True, nullable=True)
     preferred_branch_id = db.Column(db.Integer, db.ForeignKey('branch.id'), nullable=True)
     created_at = db.Column(db.DateTime, default=get_turkey_time)
@@ -521,12 +523,15 @@ class Message(db.Model):
     recipient_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=False)
     is_read = db.Column(db.Boolean, default=False)
     is_admin_message = db.Column(db.Boolean, default=False)  # Admin tarafından gönderilen mesaj mı?
+    replied_to_id = db.Column(db.Integer, db.ForeignKey('message.id'), nullable=True)  # Cevaplanan destek talebi
     created_at = db.Column(db.DateTime, default=get_turkey_time)
     read_at = db.Column(db.DateTime, nullable=True)
     
     # İlişkiler
     sender = db.relationship('User', foreign_keys=[sender_id], backref='sent_messages')
     recipient = db.relationship('User', foreign_keys=[recipient_id], backref='received_messages')
+    replies = db.relationship('Message', backref=db.backref('replied_to', remote_side=[id]),
+                              foreign_keys=[replied_to_id], order_by='Message.created_at')
     
     def mark_as_read(self):
         """Mesajı okundu olarak işaretle"""
@@ -987,6 +992,43 @@ def _check_verification_code(user, code):
         db.session.commit()
         return False, 'Doğrulama kodu hatalı!'
     return True, None
+
+# --- Giriş ve şifre sıfırlama güvenlik limitleri ---
+LOGIN_MAX_ATTEMPTS = 6          # 6 hatalı denemede hesap kilitlenir
+LOGIN_LOCK_MINUTES = 60         # Kilit süresi: 1 saat
+PASSWORD_RESET_DAILY_LIMIT = 3  # Günde en fazla 3 sıfırlama talebi
+
+def _login_lock_remaining(user):
+    """Hesap kilitliyse kalan süreyi saniye olarak döner, değilse None."""
+    if user.login_locked_until:
+        remaining = user.login_locked_until - get_turkey_time().replace(tzinfo=None)
+        if remaining.total_seconds() > 0:
+            return int(remaining.total_seconds())
+    return None
+
+def _login_lock_message(remaining_seconds):
+    return (f'Çok fazla hatalı deneme yapıldı. Hesabınız kilitlendi; '
+            f'{max(1, (remaining_seconds + 59) // 60)} dakika sonra tekrar deneyin.')
+
+def _register_failed_login(user):
+    """Hatalı girişi sayar; limite ulaşılırsa hesabı 1 saat kilitler."""
+    user.failed_login_attempts = (user.failed_login_attempts or 0) + 1
+    if user.failed_login_attempts >= LOGIN_MAX_ATTEMPTS:
+        user.failed_login_attempts = 0
+        user.login_locked_until = get_turkey_time().replace(tzinfo=None) + timedelta(minutes=LOGIN_LOCK_MINUTES)
+
+def _clear_login_attempts(user):
+    """Başarılı girişte / şifre sıfırlamada kilit ve sayacı temizler."""
+    user.failed_login_attempts = 0
+    user.login_locked_until = None
+
+def _password_reset_daily_count(email):
+    """Son 24 saatte bu e-posta için kaç sıfırlama talebi oluşturuldu."""
+    now_naive = get_turkey_time().replace(tzinfo=None)
+    return PasswordResetRequest.query.filter(
+        PasswordResetRequest.email == email,
+        PasswordResetRequest.created_at >= now_naive - timedelta(hours=24)
+    ).count()
 
 # E-posta gönderme fonksiyonu
 def send_verification_email(user):
@@ -1618,14 +1660,31 @@ def login():
         password = request.form['password']
         
         user = User.query.filter_by(email=email).first()
-        
+
+        # Hesap kilidi kontrolü (6 hatalı denemede 1 saat)
+        if user:
+            remaining = _login_lock_remaining(user)
+            if remaining:
+                flash(_login_lock_message(remaining), 'error')
+                return render_template('login.html')
+
         if user and user.check_password(password):
+            _clear_login_attempts(user)
             login_user(user)
+            db.session.commit()
             flash('Giriş başarılı!', 'success')
             return redirect(url_for('admin') if user.is_admin else url_for('download_page'))
         else:
-            flash('E-posta veya şifre hatalı!', 'error')
-    
+            if user:
+                _register_failed_login(user)
+                db.session.commit()
+                if _login_lock_remaining(user):
+                    flash('Çok fazla hatalı deneme yapıldı. Hesabınız 1 saatliğine kilitlendi.', 'error')
+                else:
+                    flash('E-posta veya şifre hatalı!', 'error')
+            else:
+                flash('E-posta veya şifre hatalı!', 'error')
+
     return render_template('login.html')
 
 # E-posta Doğrulama
@@ -4411,6 +4470,79 @@ def admin():
         per_page=per_page
     )
 
+# Admin - Destek Talepleri (kullanıcılardan adminlere gelen mesajlar)
+@app.route('/admin/support')
+@login_required
+def admin_support():
+    if not current_user.is_admin:
+        flash('Bu sayfaya erişim yetkiniz yok!', 'error')
+        return redirect(url_for('dashboard'))
+    filter_ = request.args.get('filter', 'unread')
+    admin_ids = [a.id for a in User.query.filter_by(is_admin=True).all()]
+    query = (Message.query
+             .filter(Message.recipient_id.in_(admin_ids),
+                     Message.is_admin_message == False)
+             .order_by(Message.created_at.desc()))
+    if filter_ == 'unread':
+        query = query.filter_by(is_read=False)
+    return render_template('admin_support.html', messages=query.all(), filter=filter_)
+
+@app.route('/admin/support/<int:message_id>/toggle', methods=['POST'])
+@login_required
+def admin_support_toggle(message_id):
+    if not current_user.is_admin:
+        return jsonify({'success': False, 'error': 'Yetkisiz erişim'}), 403
+    msg = db.session.get(Message, message_id)
+    if not msg:
+        return jsonify({'success': False, 'error': 'Mesaj bulunamadı'}), 404
+    msg.is_read = not msg.is_read
+    msg.read_at = get_turkey_time() if msg.is_read else None
+    db.session.commit()
+    return redirect(url_for('admin_support', filter=request.args.get('filter', 'all')))
+
+@app.route('/admin/support/<int:message_id>/reply', methods=['POST'])
+@login_required
+def admin_support_reply(message_id):
+    """Destek talebine cevap; kullanıcıya Mesajlar ekranında görünür + push bildirimi."""
+    if not current_user.is_admin:
+        flash('Bu sayfaya erişim yetkiniz yok!', 'error')
+        return redirect(url_for('dashboard'))
+    msg = db.session.get(Message, message_id)
+    reply = request.form.get('reply', '').strip()
+    if not msg or not msg.sender_id:
+        flash('Talep bulunamadı!', 'error')
+        return redirect(url_for('admin_support'))
+    if not reply:
+        flash('Cevap metni boş olamaz!', 'error')
+        return redirect(url_for('admin_support', filter=request.args.get('filter', 'all')))
+
+    ticket_subject = (msg.title or '').replace('Destek Talebi: ', '', 1)
+    db.session.add(Message(
+        title=f'Destek Yanıtı: {ticket_subject}',
+        content=reply,
+        sender_id=current_user.id,
+        recipient_id=msg.sender_id,
+        is_admin_message=True,
+        replied_to_id=msg.id,
+    ))
+    msg.is_read = True
+    msg.read_at = msg.read_at or get_turkey_time()
+    db.session.commit()
+
+    try:
+        send_push_notification(
+            user_id=msg.sender_id,
+            title=f"📩 Destek Yanıtı: {ticket_subject[:80]}",
+            body=reply[:100] + "..." if len(reply) > 100 else reply,
+            notification_type="message",
+            url="/support"
+        )
+    except Exception as e:
+        print(f"Destek yanıtı push bildirimi gönderilemedi: {e}")
+
+    flash('Cevabınız kullanıcıya gönderildi.', 'success')
+    return redirect(url_for('admin_support', filter=request.args.get('filter', 'all')))
+
 # Admin - Kullanıcı şifresini değiştirir
 @app.route('/admin/users/<int:user_id>/change_password', methods=['POST'])
 @login_required
@@ -4429,6 +4561,7 @@ def admin_change_user_password(user_id):
 
     try:
         user.set_password(new_password)
+        _clear_login_attempts(user)
         # Güvenlik: şifre değişince mobil uygulamadaki eski oturum geçersiz kılınır
         user.auth_token = None
         db.session.commit()
@@ -6189,6 +6322,11 @@ def forgot_password():
         # Kullanıcıyı bul (varsa)
         user = User.query.filter_by(email=email).first()
 
+        # Günde en fazla 3 sıfırlama talebi
+        if _password_reset_daily_count(email) >= PASSWORD_RESET_DAILY_LIMIT:
+            flash('Günlük şifre sıfırlama limitine ulaşıldı. Lütfen yarın tekrar deneyin.', 'error')
+            return redirect(url_for('forgot_password'))
+
         try:
             # Güvenli token üret ve istek kaydını oluştur (1 saat geçerli)
             token = secrets.token_hex(32)
@@ -6283,6 +6421,7 @@ def public_reset_password(token):
 
         # Parolayı güncelle
         user.set_password(new_password)
+        _clear_login_attempts(user)
         prr.is_used = True
         prr.used_at = get_turkey_time()
         db.session.commit()
@@ -6338,6 +6477,7 @@ def admin_reset_password(token):
 
         # Parolayı güncelle
         user.set_password(new_password)
+        _clear_login_attempts(user)
         prr.is_used = True
         prr.used_at = get_turkey_time()
         db.session.commit()
@@ -7256,9 +7396,21 @@ def api_login():
             return jsonify({'success': False, 'error': 'Email and password required'}), 400
         
         user = User.query.filter_by(email=email).first()
-        
+
+        # Hesap kilidi kontrolü (6 hatalı denemede 1 saat)
+        if user:
+            remaining = _login_lock_remaining(user)
+            if remaining:
+                return jsonify({
+                    'success': False,
+                    'error': _login_lock_message(remaining),
+                    'locked': True
+                }), 429
+
         if user and user.check_password(password):
+            _clear_login_attempts(user)
             if not user.is_verified:
+                db.session.commit()
                 return jsonify({
                     'success': False,
                     'error': 'Account not verified',
@@ -7266,7 +7418,7 @@ def api_login():
                     'user_id': user.id,
                     'email': user.email
                 }), 401
-                
+
             # Generate and save auth token
             token = user.generate_auth_token()
             db.session.commit()
@@ -7284,8 +7436,17 @@ def api_login():
                 }
             })
         else:
+            if user:
+                _register_failed_login(user)
+                db.session.commit()
+                if _login_lock_remaining(user):
+                    return jsonify({
+                        'success': False,
+                        'error': 'Çok fazla hatalı deneme yapıldı. Hesabınız 1 saatliğine kilitlendi.',
+                        'locked': True
+                    }), 429
             return jsonify({'success': False, 'error': 'Invalid credentials'}), 401
-            
+
     except Exception as e:
         return jsonify({'success': False, 'error': str(e)}), 500
 
@@ -8685,9 +8846,12 @@ def api_messages():
         print(f"User found: {user.name} ({user.email})")
         
         # Kullanıcının mesajlarını getir (en yeni önce)
-        user_messages = Message.query.filter_by(recipient_id=user_id).order_by(
-            Message.created_at.desc()
-        ).all()
+        # Destek talebi yanıtları (replied_to_id dolu) Mesajlar ekranında değil talebin altında gösterilir
+        user_messages = (Message.query
+                         .filter(Message.recipient_id == user_id,
+                                 Message.replied_to_id.is_(None))
+                         .order_by(Message.created_at.desc())
+                         .all())
         
         print(f"Message kayıt sayısı: {len(user_messages)}")
         
@@ -8714,6 +8878,85 @@ def api_messages():
 
     except Exception as e:
         print(f"Messages API error: {str(e)}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+# Destek Talebi API (mobil uygulama -> admin paneli mesajı)
+@app.route('/api/support-request', methods=['POST'])
+def api_support_request():
+    """Kullanıcının destek talebi; tüm adminlere mesaj olarak düşer (admin panelinde Destek Talepleri'nde görünür)."""
+    try:
+        user = _get_user_from_bearer_token()
+        if not user:
+            return jsonify({'success': False, 'error': 'Geçersiz veya süresi dolmuş token'}), 401
+
+        data = request.get_json(silent=True) or {}
+        support = data.get('support') if isinstance(data.get('support'), dict) else data
+        subject = str(support.get('subject') or '').strip()[:150]
+        content = str(support.get('message') or '').strip()[:2000]
+        if not subject or not content:
+            return jsonify({'success': False, 'error': 'Konu ve mesaj gereklidir'}), 400
+
+        admins = User.query.filter_by(is_admin=True).all()
+        if not admins:
+            return jsonify({'success': False, 'error': 'Destek ekibi bulunamadı'}), 500
+
+        body = f"Gönderen: {user.name} ({user.email})\nTelefon: {user.phone or '-'}\n\n{content}"
+        for admin in admins:
+            db.session.add(Message(
+                title=f'Destek Talebi: {subject}',
+                content=body,
+                sender_id=user.id,
+                recipient_id=admin.id,
+                is_admin_message=False,
+            ))
+        db.session.commit()
+        return jsonify({'success': True, 'message': 'Destek talebiniz alındı. En kısa sürede dönüş yapılacaktır.'})
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+@app.route('/api/support-request', methods=['GET'])
+def api_support_request_list():
+    """Kullanıcının kendi destek taleplerini listeler (en yeni önce)."""
+    try:
+        user = _get_user_from_bearer_token()
+        if not user:
+            return jsonify({'success': False, 'error': 'Geçersiz veya süresi dolmuş token'}), 401
+
+        tickets = (Message.query
+                   .filter(Message.sender_id == user.id,
+                           Message.is_admin_message == False,
+                           Message.title.like('Destek Talebi:%'))
+                   .order_by(Message.created_at.desc()).all())
+
+        items = []
+        now = get_turkey_time()
+        for m in tickets:
+            subject = (m.title or '').split(':', 1)[-1].strip()
+            # İçerik "Gönderen: ...\nTelefon: ...\n\n<mesaj>" formatında saklanıyor; kullanıcıya sade metni göster
+            content = m.content.split('\n\n', 1)[-1] if m.content else ''
+            replies = []
+            for r in m.replies:
+                replies.append({
+                    'id': r.id,
+                    'content': r.content,
+                    'created_at': r.created_at.isoformat() if r.created_at else None,
+                })
+                if not r.is_read:
+                    r.is_read = True
+                    r.read_at = now
+            items.append({
+                'id': m.id,
+                'subject': subject,
+                'content': content,
+                'is_read': bool(m.is_read),
+                'created_at': m.created_at.isoformat() if m.created_at else None,
+                'read_at': m.read_at.isoformat() if m.read_at else None,
+                'replies': replies,
+            })
+        db.session.commit()
+        return jsonify({'success': True, 'tickets': items})
+    except Exception as e:
         return jsonify({'success': False, 'error': str(e)}), 500
 
 # Duyuru API Endpoints (mobil uygulama açılış bildirimi)
@@ -8809,40 +9052,31 @@ def api_request_password_reset():
         reset_code = ''.join([str(random.randint(0, 9)) for _ in range(6)])
 
         now_naive = get_turkey_time().replace(tzinfo=None)
-        # Saatte en fazla 5 sıfırlama talebi (e-posta bombardımanı ve brute-force koruması)
-        recent_count = PasswordResetRequest.query.filter(
-            PasswordResetRequest.email == email,
-            PasswordResetRequest.created_at >= now_naive - timedelta(hours=1)
-        ).count()
         # Aynı adrese 60 saniyede birden fazla kod gönderilmesin
         latest_req = PasswordResetRequest.query.filter_by(email=email)\
             .order_by(PasswordResetRequest.created_at.desc()).first()
         too_soon = latest_req and latest_req.created_at and \
             (now_naive - latest_req.created_at.replace(tzinfo=None)) < timedelta(seconds=60)
 
-        if recent_count >= 5 or too_soon:
-            # Kullanıcı Enumeration'ı önlemek için başarılı gibi dön
-            return jsonify({'success': True, 'message': 'Password reset code sent to your email', 'email_sent': False})
+        if too_soon:
+            return jsonify({'success': False, 'error': 'Yeni kod istemeden önce lütfen 1 dakika bekleyin.'}), 429
 
-        # Save or update password reset request
-        reset_request = PasswordResetRequest.query.filter_by(email=email, is_used=False).first()
+        # Günde en fazla 3 sıfırlama talebi (e-posta bombardımanı ve brute-force koruması)
+        if _password_reset_daily_count(email) >= PASSWORD_RESET_DAILY_LIMIT:
+            return jsonify({'success': False, 'error': 'Günlük şifre sıfırlama limitine ulaştınız. Lütfen yarın tekrar deneyin.'}), 429
+
+        # Her talep yeni kayıt olarak yazılır ki günlük limit sayımı doğru olsun;
+        # önceki kullanılmamış talepler iptal edilir (en güncel kod geçerli kalır)
+        PasswordResetRequest.query.filter_by(email=email, is_used=False)\
+            .update({'is_used': True})
         expires_at = get_turkey_time() + timedelta(minutes=15)  # 15 dakika geçerlilik
-
-        if reset_request:
-            reset_request.token = reset_code
-            reset_request.created_at = get_turkey_time()
-            reset_request.expires_at = expires_at
-            reset_request.attempts = 0
-            reset_request.is_used = False
-        else:
-            reset_request = PasswordResetRequest(
-                user_id=user.id,
-                email=email,
-                token=reset_code,
-                expires_at=expires_at
-            )
-            db.session.add(reset_request)
-
+        reset_request = PasswordResetRequest(
+            user_id=user.id,
+            email=email,
+            token=reset_code,
+            expires_at=expires_at
+        )
+        db.session.add(reset_request)
         db.session.commit()
 
         # Send password reset email
@@ -8896,9 +9130,10 @@ def api_reset_password():
             return jsonify({'success': False, 'error': 'User not found'}), 404
         
         user.set_password(new_password)
+        _clear_login_attempts(user)
         reset_request.is_used = True
         reset_request.used_at = get_turkey_time()
-        
+
         db.session.commit()
         
         return jsonify({
@@ -10883,15 +11118,8 @@ def _get_shop_user():
     return User.query.filter_by(auth_token=token).first() if token else None
 
 def _valid_tc_kimlik_no(value):
-    """TC Kimlik No'nun resmi checksum algoritmasıyla geçerliliğini kontrol eder."""
-    if not value or len(value) != 11 or not value.isdigit() or value[0] == '0':
-        return False
-    digits = [int(d) for d in value]
-    odd_sum = digits[0] + digits[2] + digits[4] + digits[6] + digits[8]
-    even_sum = digits[1] + digits[3] + digits[5] + digits[7]
-    d10 = (odd_sum * 7 - even_sum) % 10
-    d11 = (sum(digits[:10])) % 10
-    return d10 == digits[9] and d11 == digits[10]
+    """TC Kimlik No kontrolü: 11 haneli ve sadece rakamlardan oluşmalı."""
+    return bool(value) and len(value) == 11 and value.isdigit()
 
 def _shop_adjust_stock(order, sign):
     """Sipariş kalemleri kadar stok düşer (sign=-1) veya iade eder (sign=+1). Sınırsız stoklar etkilenmez."""

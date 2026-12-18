@@ -383,20 +383,14 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
     return null;
   }
 
-  /// Opsiyonel; girildiyse resmi checksum algoritmasıyla doğrulanır.
+  /// Opsiyonel; girildiyse 11 haneli rakam olmalı.
   String? _tcValidator(String? value) {
     final v = (value ?? '').trim();
     if (v.isEmpty) return null;
-    final invalid = LocaleService.translate('Geçerli bir TC Kimlik No girin');
-    if (v.length != 11 || !RegExp(r'^\d+$').hasMatch(v) || v.startsWith('0')) {
-      return invalid;
+    if (v.length != 11 || !RegExp(r'^\d+$').hasMatch(v)) {
+      return LocaleService.translate('Geçerli bir TC Kimlik No girin');
     }
-    final d = v.split('').map(int.parse).toList();
-    final odd = d[0] + d[2] + d[4] + d[6] + d[8];
-    final even = d[1] + d[3] + d[5] + d[7];
-    final d10 = (((odd * 7 - even) % 10) + 10) % 10;
-    final d11 = d.sublist(0, 10).fold<int>(0, (a, b) => a + b) % 10;
-    return (d10 == d[9] && d11 == d[10]) ? null : invalid;
+    return null;
   }
 
   Widget _fieldLabel(String label, {bool required = false}) {
@@ -480,7 +474,11 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
 
     return Scaffold(
       body: SafeArea(
-        child: Column(
+        // Boş alana dokununca klavye kapansın (özellikle iOS'ta çok satırlı
+        // adres alanında Enter tuşu klavyeyi kapatmıyor)
+        child: GestureDetector(
+          onTap: () => FocusScope.of(context).unfocus(),
+          child: Column(
           children: [
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 16, 20, 8),
@@ -504,6 +502,9 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
               child: Form(
                 key: _formKey,
                 child: ListView(
+                  // Liste kaydırılırken klavye otomatik kapansın
+                  keyboardDismissBehavior:
+                      ScrollViewKeyboardDismissBehavior.onDrag,
                   padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
                   children: [
                     _fieldLabel(context.t('Ad Soyad'), required: true),
@@ -803,6 +804,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
               ),
             ),
           ],
+          ),
         ),
       ),
       bottomNavigationBar: SafeArea(

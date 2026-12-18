@@ -102,6 +102,7 @@ class AuthService extends ChangeNotifier {
         'success': false,
         'error': data['error'],
         'needsVerification': data['needs_verification'] == true,
+        'locked': data['locked'] == true,
         'userId': data['user_id'],
         'email': data['email'] ?? email,
       };

@@ -422,6 +422,31 @@ class ApiService {
     );
   }
 
+  // Destek talebi gönder; admin panelinde "Destek Talepleri" altına düşer.
+  // Konu/mesaj iç içe gönderilir ki Türkçe karakterler korunsun.
+  Future<Map<String, dynamic>> sendSupportRequest({
+    required int userId,
+    required String subject,
+    required String message,
+    required Map<String, String> headers,
+  }) async {
+    return await post(
+      '/api/support-request',
+      data: {
+        'user_id': userId,
+        'support': {'subject': subject, 'message': message},
+      },
+      headers: headers,
+    );
+  }
+
+  // Kullanıcının geçmiş destek taleplerini getirir (en yeni önce).
+  Future<Map<String, dynamic>> getSupportRequests({
+    required Map<String, String> headers,
+  }) async {
+    return await get('/api/support-request', headers: headers);
+  }
+
   // Kullanıcının mağaza siparişleri
   Future<Map<String, dynamic>> getShopOrders({
     required Map<String, String> headers,

@@ -472,6 +472,21 @@ class AppStrings {
     'Fatura bilgilerimi eklemek istiyorum': 'I want to add my invoice details',
     've': 'and',
     "'nı okudum, kabul ediyorum.": ' — I have read and accept them.',
+    'Destek': 'Support',
+    'Destek Talebi': 'Support Request',
+    'Konu': 'Subject',
+    'Mesajınız': 'Your message',
+    'Sorununuzu veya talebinizi kısaca açıklayın. Ekibimiz en kısa sürede size dönüş yapacaktır.':
+        'Briefly describe your issue or request. Our team will get back to you shortly.',
+    'Lütfen mesajınızı biraz daha detaylı yazın': 'Please describe your message in more detail',
+    'Destek talebiniz alındı. En kısa sürede dönüş yapılacaktır.':
+        'Your support request has been received. We will get back to you soon.',
+    'Destek talebi gönderilemedi: {error}': 'Could not send support request: {error}',
+    'Geçmiş Taleplerim': 'My Requests',
+    'Henüz destek talebiniz yok.': 'You have no support requests yet.',
+    'İletildi': 'Sent',
+    'Okundu': 'Read',
+    'Destek Yanıtı': 'Support Reply',
     // __APPEND__
   };
 }

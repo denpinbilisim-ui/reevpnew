@@ -29,6 +29,7 @@ import 'screens/checkout_screen.dart';
 import 'screens/shop_orders_screen.dart';
 import 'services/cart_service.dart';
 import 'utils/app_theme.dart';
+import 'utils/app_constants.dart';
 
 @pragma('vm:entry-point')
 Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
