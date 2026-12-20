@@ -735,6 +735,9 @@ class _WheelScreenState extends State<WheelScreen>
   }
 
   Widget _buildWheel() {
+    // Ekran genisligine gore buyut (en fazla 360px)
+    final wheelSize =
+        math.min(MediaQuery.of(context).size.width - 24, 360.0);
     return Center(
       child: Stack(
         alignment: Alignment.center,
@@ -743,14 +746,14 @@ class _WheelScreenState extends State<WheelScreen>
           Transform.rotate(
             angle: _currentAngle,
             child: CustomPaint(
-              size: const Size(280, 280),
+              size: Size(wheelSize, wheelSize),
               painter: WheelPainter(prizes: _prizes),
             ),
           ),
           // Center hub
           Container(
-            width: 50,
-            height: 50,
+            width: wheelSize * 0.17,
+            height: wheelSize * 0.17,
             decoration: BoxDecoration(
               shape: BoxShape.circle,
               color: AppTheme.primaryColor,
@@ -763,17 +766,17 @@ class _WheelScreenState extends State<WheelScreen>
                 ),
               ],
             ),
-            child: const Icon(
+            child: Icon(
               Icons.star,
               color: Colors.white,
-              size: 24,
+              size: wheelSize * 0.08,
             ),
           ),
           // Pointer arrow at top
           Positioned(
             top: 0,
             child: CustomPaint(
-              size: const Size(30, 30),
+              size: Size(wheelSize * 0.11, wheelSize * 0.11),
               painter: PointerPainter(),
             ),
           ),
@@ -1177,29 +1180,50 @@ class WheelPainter extends CustomPainter {
         borderPaint,
       );
 
-      // Prize text
+      // Prize text: dilim boyunca (merkezden kenara dogru) tek satir, okunakli buyuklukte
       final textAngle = startAngle + sweepAngle / 2;
-      final textRadius = radius * 0.65;
+      final textRadius = radius * 0.66;
       final textX = center.dx + textRadius * math.cos(textAngle);
       final textY = center.dy + textRadius * math.sin(textAngle);
 
-      final textPainter = TextPainter(
-        text: TextSpan(
-          text: _shortName(prize['name'] ?? ''),
-          style: const TextStyle(
+      final label = _shortName(prize['name'] ?? '');
+      final maxWidth = radius * 0.66;
+      double fontSize =
+          (maxWidth / ((label.isEmpty ? 1 : label.length) * 0.62))
+              .clamp(6.0, 13.0);
+
+      TextStyle style(double size) => TextStyle(
             color: Colors.white,
-            fontSize: 12,
+            fontSize: size,
             fontWeight: FontWeight.bold,
-          ),
-        ),
+            shadows: const [
+              Shadow(color: Colors.black45, blurRadius: 3),
+            ],
+          );
+
+      TextPainter textPainter = TextPainter(
+        text: TextSpan(text: label, style: style(fontSize)),
         textDirection: TextDirection.ltr,
         textAlign: TextAlign.center,
-      );
-      textPainter.layout();
+      )..layout();
+
+      // Metin hala dilimden uzunsa gercek genisligine gore kucult
+      if (textPainter.width > maxWidth) {
+        fontSize *= maxWidth / textPainter.width;
+        textPainter = TextPainter(
+          text: TextSpan(text: label, style: style(fontSize)),
+          textDirection: TextDirection.ltr,
+          textAlign: TextAlign.center,
+        )..layout();
+      }
+
+      // Sol yaridaki dilimlerde yazi ters gorunmesin diye 180° cevir
+      double rotation = textAngle;
+      if (math.cos(rotation) < 0) rotation += math.pi;
 
       canvas.save();
       canvas.translate(textX, textY);
-      canvas.rotate(textAngle + math.pi / 2);
+      canvas.rotate(rotation);
       textPainter.paint(
         canvas,
         Offset(-textPainter.width / 2, -textPainter.height / 2),
@@ -1209,8 +1233,8 @@ class WheelPainter extends CustomPainter {
   }
 
   String _shortName(String name) {
-    if (name.length <= 12) return name;
-    return '${name.substring(0, 10)}..';
+    if (name.length <= 22) return name;
+    return '${name.substring(0, 20)}..';
   }
 
   @override

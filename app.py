@@ -27,6 +27,14 @@ import hashlib
 from decimal import Decimal, InvalidOperation
 import requests as external_requests
 import time
+import sys
+
+# Windows konsolunda (cp1254) emoji iceren print'ler cokmesin diye
+try:
+    sys.stdout.reconfigure(errors='replace')
+    sys.stderr.reconfigure(errors='replace')
+except Exception:
+    pass
 
 load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), '.env'))
 
@@ -7310,7 +7318,7 @@ def send_push_notification(user_id, title, body, notification_type="general", ur
                         vapid_claims=vapid_claims
                     )
 
-                    print(f"📱 Push notification sent to user {user_id}: {title}")
+                    print(f"Push notification sent to user {user_id}: {title}")
                     sent_count += 1
 
                 except WebPushException as e:
@@ -7337,7 +7345,7 @@ def send_push_notification(user_id, title, body, notification_type="general", ur
         }
         fcm_sent = send_fcm_to_user(user_id, title, body, fcm_data)
         if fcm_sent > 0:
-            print(f"📱 FCM notification sent to {fcm_sent} device(s) of user {user_id}")
+            print(f"FCM notification sent to {fcm_sent} device(s) of user {user_id}")
             return True
 
         return sent_count > 0
@@ -7374,7 +7382,7 @@ def send_campaign_notification(campaign):
             if success:
                 sent_count += 1
         
-        print(f"📢 Campaign notification sent to {sent_count} customers: {campaign.title}")
+        print(f"Campaign notification sent to {sent_count} customers: {campaign.title}")
         return sent_count
         
     except Exception as e:
@@ -9175,8 +9183,8 @@ def api_request_product():
         qr_code = ''.join(random.choices(string.digits, k=6))
         confirmation_code = qr_code  # 6 haneli kod hem QR kod hem onay kodu
         
-        print(f"🔍 Generated QR Code: {qr_code}")
-        print(f"🔍 Confirmation Code: {confirmation_code}")
+        print(f"Generated QR Code: {qr_code}")
+        print(f"Confirmation Code: {confirmation_code}")
         
         # Ürün talebini oluştur (henüz puan düşülmez, is_confirmed=False)
         redemption = ProductRedemption(
@@ -9198,7 +9206,7 @@ def api_request_product():
             'redemption_id': redemption.id
         }
         
-        print(f"🔍 API Response: {response_data}")
+        print(f"API Response: {response_data}")
         
         return jsonify(response_data)
         

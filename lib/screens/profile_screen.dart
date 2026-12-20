@@ -795,7 +795,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(context.t('Versiyon: {version}', {'version': '1.4.0'})),
+            Text(context.t('Versiyon: {version}', {'version': '1.5.4'})),
             const SizedBox(height: 8),
             Text(context.t('REEV Coffee sadakat programı mobil uygulaması')),
             const SizedBox(height: 16),
